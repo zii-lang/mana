@@ -33,6 +33,8 @@ namespace Z::Mana::Types {
                     for (const auto argument: value.arguments) {
                         combine(seed, argument.value);
                     }
+                } else if constexpr (std::is_same_v<T, InferenceType>) {
+                    combine(seed, value.variable);
                 } else {
                     // A new kind with fields needs a branch above.
                     static_assert(std::is_empty_v<T>);

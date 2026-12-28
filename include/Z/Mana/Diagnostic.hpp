@@ -15,7 +15,45 @@ namespace Z::Mana {
     };
 
     /// Identifies a kind of problem. Each check adds its own codes here.
-    enum class DiagnosticCode : std::uint16_t {};
+    enum class DiagnosticCode : std::uint16_t {
+        /// Valid Z that Mana cannot check yet.
+        Unsupported,
+
+        // Names
+        UnknownName,
+        /// A local variable of an enclosing function or block, named where
+        /// only module-level names are visible.
+        HiddenLocal,
+        NotAType,
+        NotAValue,
+        DuplicateDeclaration,
+        /// One pattern, condition or parameter list binds a name twice.
+        DuplicateBinding,
+        /// The two sides of an `or` bind different names.
+        MismatchedAlternatives,
+        /// A case written without its type, such as `Red` for `Color::Red`.
+        UnqualifiedCase,
+        ReservedName,
+        MisplacedPub,
+        MisplacedSelf,
+
+        // Types
+        TypeMismatch,
+        /// Nothing in the program decides a type.
+        UnknownType,
+        /// An alias or a constant that is defined through itself.
+        CyclicDefinition,
+        WrongTypeArguments,
+        /// An operator used on a type that does not have it.
+        InvalidOperand,
+        LiteralOutOfRange,
+        InvalidLiteral,
+        MissingInitializer,
+        /// The operand has to name a memory location.
+        NotAPlace,
+        /// The place can only be read.
+        ReadOnly,
+    };
 
     enum class Severity {
         Error,
@@ -31,7 +69,7 @@ namespace Z::Mana {
         DiagnosticCode code;
         Severity       severity;
         /// The name of the rule that the program breaks, such as "O2" or
-        /// "T-Assign".
+        /// "T-Assign". Empty for DiagnosticCode::Unsupported.
         std::string rule;
         Label       primary;
         /// Other places that explain the problem, such as "moved here".

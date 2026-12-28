@@ -1,13 +1,12 @@
 #pragma once
 
+#include <Z/Mana/Context.hpp>
 #include <Z/Mana/Diagnostic.hpp>
 #include <Z/Mana/Ids.hpp>
-#include <Z/Mana/Names/NameTable.hpp>
 #include <Z/Mana/Package.hpp>
-#include <Z/Mana/Types/TypeTable.hpp>
 #include <deque>
 #include <span>
-#include <vector>
+#include <string>
 
 namespace Z::Mana {
     /** @brief The entry point of Mana. Owns the tables that packages share.
@@ -16,17 +15,16 @@ namespace Z::Mana {
      */
     class Session {
        private:
-        Names::NameTable m_names;
-        Types::TypeTable m_types;
+        Context m_context;
         /// A deque, so that a CheckedPackage does not move when another
         /// package is added.
         std::deque<CheckedPackage> m_packages;
-        std::vector<Diagnostic>    m_diagnostics;
 
        public:
         /** @brief Checks one package and keeps it.
          *
-         * No check exists yet, so this only stores the package.
+         * So far this checks only `main.z`, and only a part of the language.
+         * The files of `modules` are stored and not checked.
          *
          * @param input Its dependencies must have been checked by this session
          * before.
@@ -36,6 +34,14 @@ namespace Z::Mana {
         /// Valid for as long as the session is alive.
         [[nodiscard]]
         const CheckedPackage& package(PackageId id) const;
+
+        /// Valid until the next call of check_package.
+        [[nodiscard]]
+        const Collect::Declaration& declaration(DeclId id) const;
+
+        /// The type as it is written in source.
+        [[nodiscard]]
+        std::string describe(TypeId type) const;
 
         /// The problems found in all packages so far. Valid until the next
         /// call of check_package.

@@ -65,6 +65,13 @@ namespace Z::Mana::Types {
         bool                operator==(const NamedType&) const = default;
     };
 
+    /// A type that is not known yet. Exists only while a body is checked, and
+    /// has a meaning only for the Types::Inference that made it.
+    struct InferenceType {
+        std::uint32_t variable;
+        bool          operator==(const InferenceType&) const = default;
+    };
+
     /// Stands in for a type that already has a diagnostic.
     struct ErrorType {
         bool operator==(const ErrorType&) const = default;
@@ -72,5 +79,5 @@ namespace Z::Mana::Types {
 
     using Type = std::variant<IntType, FloatType, BoolType, CharType, UnitType,
                               NeverType, PointerType, ArrayType, FunctionType,
-                              NamedType, ErrorType>;
+                              NamedType, InferenceType, ErrorType>;
 }  // namespace Z::Mana::Types

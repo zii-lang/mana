@@ -62,4 +62,20 @@ namespace Z::Mana::Tests {
         ASSERT_EQ(input.dependencies.size(), 1);
         EXPECT_EQ(input.dependencies[0].package, library_id);
     }
+
+    TEST(Session, DiagnosticsFollowTheSource) {
+        // The stages find these in another order.
+        const std::string text =
+            "let a : i32 = true;\nb;\ntype t = missing;\nlet c : bool = 1;";
+
+        Zirsakht::Source::SourceManager sources;
+        Session                         session;
+        PackageInput                    input;
+        input.main = parse(sources, text);
+        session.check_package(std::move(input));
+
+        EXPECT_EQ(list(text, session.diagnostics()),
+                  (Errors{"T-Let 1:true", "T-Var 2:b", "WF-Named 3:missing",
+                          "T-Let 4:1"}));
+    }
 }  // namespace Z::Mana::Tests

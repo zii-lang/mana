@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Z/Mana/Check/TypedTree.hpp>
+#include <Z/Mana/Collect/Resolution.hpp>
 #include <Z/Mana/Ids.hpp>
 #include <Z/Zaban/Langs/ZLang/ParsedFile.hpp>
 #include <optional>
@@ -36,5 +38,8 @@ namespace Z::Mana {
     struct CheckedPackage {
         /// Kept because diagnostics and generic bodies refer to its files.
         PackageInput input;
+        /// What the names in `main.z` refer to. Empty without a `main.z`.
+        Collect::Resolution main_names;
+        Check::TypedModule  main;
     };
 }  // namespace Z::Mana
