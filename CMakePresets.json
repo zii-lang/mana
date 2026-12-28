@@ -1,0 +1,107 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "debug-test",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug-test",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MANA_TESTS": "ON",
+        "MANA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "release-test",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release-test",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MANA_TESTS": "ON",
+        "MANA_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "sanitize-test",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/sanitize-test",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MANA_TESTS": "ON",
+        "MANA_WARNINGS_AS_ERRORS": "ON",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "debug-test",
+      "configurePreset": "debug-test"
+    },
+    {
+      "name": "release-test",
+      "configurePreset": "release-test"
+    },
+    {
+      "name": "sanitize-test",
+      "configurePreset": "sanitize-test"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug-test",
+      "configurePreset": "debug-test",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release-test",
+      "configurePreset": "release-test",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sanitize-test",
+      "configurePreset": "sanitize-test",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
