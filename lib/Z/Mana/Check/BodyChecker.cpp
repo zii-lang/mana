@@ -320,8 +320,7 @@ namespace Z::Mana::Check {
                              Mutability::Const);
         }
         if (const auto* id = std::get_if<DeclId>(&entity)) {
-            if (const auto type =
-                    m_module.type_of_function(*id, m_inference, span)) {
+            if (const auto type = m_module.type_of_function(*id, m_inference)) {
                 const auto* let = dynamic_cast<const Let*>(
                     m_context.declarations[id->value].syntax);
                 return this->add(

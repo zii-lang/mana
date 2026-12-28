@@ -316,7 +316,7 @@ namespace Z::Mana::Check {
     }
 
     std::optional<TypeId> ModuleChecker::type_of_function(
-        DeclId function, const Inference& inference, Span use) {
+        DeclId function, const Inference& inference) {
         const auto found = m_functions.find(function);
         if (found == m_functions.end()) {
             // A generic function, which was reported when names were resolved.
@@ -327,7 +327,6 @@ namespace Z::Mana::Check {
         // with it.
         assert(state.inference == nullptr || state.inference == &inference);
         (void) inference;
-        (void) use;
         return state.type;
     }
 

@@ -128,8 +128,7 @@ namespace Z::Mana::Check {
         /// `inference`, the one of the code that names it. Nothing after a
         /// mistake, which has a diagnostic.
         std::optional<TypeId> type_of_function(DeclId           function,
-                                               const Inference& inference,
-                                               Span             use);
+                                               const Inference& inference);
 
         /// The value of a constant that is already checked. nullptr if a
         /// mistake left it without one.
