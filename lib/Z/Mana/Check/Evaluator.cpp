@@ -261,6 +261,11 @@ namespace Z::Mana::Check {
     EvaluationResult Evaluator::evaluate(ExpressionId id) {
         const auto& expression = m_scope.body[id];
         const auto  span       = expression.span;
+        if (std::holds_alternative<ErrorType>(m_scope.type(expression.type))) {
+            // It can have a value of any kind, whatever the code around it
+            // expects.
+            return fail(Kind::Reported, span);
+        }
         return std::visit(
             [&]<typename T>(const T& node) -> EvaluationResult {
                 if constexpr (std::is_same_v<T, ErrorExpression>) {
@@ -283,6 +288,11 @@ namespace Z::Mana::Check {
                 } else if constexpr (std::is_same_v<T, LocalReference>) {
                     return this->local(node.local, span);
                 } else if constexpr (std::is_same_v<T, DeclarationReference>) {
+                    if (std::holds_alternative<FunctionType>(
+                            m_scope.type(expression.type))) {
+                        return fail(Kind::NotConstant, span,
+                                    "a function is not a constant expression");
+                    }
                     const auto* value = m_scope.constant(node.declaration);
                     if (value == nullptr) return fail(Kind::Reported, span);
                     return *value;
@@ -292,6 +302,16 @@ namespace Z::Mana::Check {
                     return this->unary(node, expression.type, span);
                 } else if constexpr (std::is_same_v<T, IndexExpression>) {
                     return this->index(node, span);
+                } else if constexpr (std::is_same_v<T, FieldExpression>) {
+                    return this->field(node);
+                } else if constexpr (std::is_same_v<T, EnumMemberExpression>) {
+                    return ConstantValue{EnumValue{node.member}};
+                } else if constexpr (std::is_same_v<T, StructExpression>) {
+                    return this->structure(node, expression.type, span);
+                } else if constexpr (std::is_same_v<T, VariantLiteral>) {
+                    return this->variant(node, expression.type, span);
+                } else if constexpr (std::is_same_v<T, CallExpression>) {
+                    return this->constructor(node, span);
                 } else {
                     return fail(Kind::NotConstant, span,
                                 "this is not a constant expression");
@@ -307,6 +327,91 @@ namespace Z::Mana::Check {
             auto value = this->evaluate(element);
             if (!value) return value;
             out.elements.push_back(std::move(*value));
+        }
+        return ConstantValue{std::move(out)};
+    }
+
+    EvaluationResult Evaluator::field(const FieldExpression& node) {
+        auto object = this->evaluate(node.object);
+        if (!object) return object;
+        return std::get<StructValue>(object->value).fields[node.field];
+    }
+
+    std::expected<std::vector<std::optional<ConstantValue>>, EvaluationError>
+    Evaluator::fields(std::span<const FieldValue> written, std::size_t count) {
+        std::vector<std::optional<ConstantValue>> out(count);
+        for (const auto& field: written) {
+            auto value = this->evaluate(field.value);
+            if (!value) return std::unexpected(value.error());
+            out[field.field] = std::move(*value);
+        }
+        return out;
+    }
+
+    EvaluationResult Evaluator::structure(const StructExpression& node,
+                                          TypeId type, Span span) {
+        const auto  id = std::get<NamedType>(m_scope.type(type)).declaration;
+        const auto* definition = m_scope.definition(id);
+        if (definition == nullptr) return fail(Kind::Reported, span);
+        const auto& fields = std::get<StructDefinition>(*definition).fields;
+        auto        values = this->fields(node.fields, fields.size());
+        if (!values) return std::unexpected(values.error());
+
+        StructValue out;
+        for (std::uint32_t i = 0; i < fields.size(); ++i) {
+            auto& value = (*values)[i];
+            if (!value) {
+                if (!fields[i].has_default) return fail(Kind::Reported, span);
+                auto computed = m_scope.default_value(id, i);
+                if (!computed) return computed;
+                value = std::move(*computed);
+            }
+            out.fields.push_back(std::move(*value));
+        }
+        return ConstantValue{std::move(out)};
+    }
+
+    EvaluationResult Evaluator::variant(const VariantLiteral& node, TypeId type,
+                                        Span span) {
+        const auto  id = std::get<NamedType>(m_scope.type(type)).declaration;
+        const auto* definition = m_scope.definition(id);
+        if (definition == nullptr) return fail(Kind::Reported, span);
+        const auto& item =
+            std::get<VariantDefinition>(*definition).cases[node.item];
+        auto values = this->fields(node.fields, item.payload.size());
+        if (!values) return std::unexpected(values.error());
+
+        VariantValue out{node.item, {}};
+        for (auto& value: *values) {
+            if (!value) return fail(Kind::Reported, span);
+            out.payload.push_back(std::move(*value));
+        }
+        return ConstantValue{std::move(out)};
+    }
+
+    EvaluationResult Evaluator::constructor(const CallExpression& node,
+                                            Span                  span) {
+        const auto* target = std::get_if<ConstructorReference>(
+            &m_scope.body[node.function].node);
+        if (target == nullptr) {
+            return fail(Kind::NotConstant, span,
+                        "a function call is not a constant expression");
+        }
+        const auto id =
+            std::get<NamedType>(m_scope.type(target->type)).declaration;
+        const auto* definition = m_scope.definition(id);
+        if (definition == nullptr) return fail(Kind::Reported, span);
+        const auto& item =
+            std::get<VariantDefinition>(*definition).cases[target->item];
+        if (node.arguments.size() != item.payload.size()) {
+            return fail(Kind::NotConstant, span,
+                        "a function is not a constant expression");
+        }
+        VariantValue out{target->item, {}};
+        for (const auto argument: node.arguments) {
+            auto value = this->evaluate(argument);
+            if (!value) return value;
+            out.payload.push_back(std::move(*value));
         }
         return ConstantValue{std::move(out)};
     }
@@ -353,6 +458,9 @@ namespace Z::Mana::Check {
                     return ConstantValue{
                         compare(op, static_cast<unsigned char>(a),
                                 static_cast<unsigned char>(b))};
+                } else if constexpr (std::is_same_v<T, EnumValue>) {
+                    if (op == BinaryOperator::Eq) return ConstantValue{a == b};
+                    if (op == BinaryOperator::Neq) return ConstantValue{a != b};
                 } else if constexpr (std::is_same_v<T, Integer> ||
                                      std::is_same_v<T, double> ||
                                      std::is_same_v<T, bool>) {

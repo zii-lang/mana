@@ -424,9 +424,16 @@ namespace Z::Mana::Check {
         // What makes it read-only is the variable at the root, or the
         // last pointer on the way (M7).
         auto root = id;
-        while (const auto* index =
-                   std::get_if<IndexExpression>(&m_body[root].node)) {
-            root = index->array;
+        while (true) {
+            const auto& node = m_body[root].node;
+            if (const auto* index = std::get_if<IndexExpression>(&node)) {
+                root = index->array;
+            } else if (const auto* field =
+                           std::get_if<FieldExpression>(&node)) {
+                root = field->object;
+            } else {
+                break;
+            }
         }
         const bool through_pointer =
             std::holds_alternative<Dereference>(m_body[root].node);
@@ -622,20 +629,25 @@ namespace Z::Mana::Check {
                                   this->signature(*function, std::nullopt));
         }
         if (const auto* call = as<Call>(node)) {
-            const auto function = this->infer(call->get_callee());
+            const auto function = this->callee(call->get_callee());
             return this->call(
                 function, std::span(call->arg_begin(), call->arg_end()), span);
         }
-        if (as<Member>(node) != nullptr) {
-            return this->unsupported(node, "a field");
+        if (const auto* member = as<Member>(node)) {
+            return this->member(*member, span, false);
         }
-        if (as<StructLiteral>(node) != nullptr) {
-            return this->unsupported(node, "a struct literal");
+        if (const auto* literal = as<StructLiteral>(node)) {
+            return this->struct_literal(*literal, span);
         }
         if (const auto* conditional = as<Conditional>(node)) {
             return this->conditional(*conditional, span, std::nullopt);
         }
-        return this->unsupported(node, "a path");
+        if (const auto* turbofish = as<Turbofish>(node)) {
+            return this->turbofish(*turbofish, span);
+        }
+        const auto* path = as<Path>(node);
+        assert(path != nullptr);
+        return this->path(*path, span, false);
     }
 
     ExpressionId BodyChecker::check(const ZExpression& node, TypeId expected,
@@ -707,10 +719,9 @@ namespace Z::Mana::Check {
     bool BodyChecker::is_enum(const Type& type) const {
         const auto* named = std::get_if<NamedType>(&type);
         if (named == nullptr) return false;
-        const auto* syntax = dynamic_cast<const TypeDecl*>(
-            m_context.declarations[named->declaration.value].syntax);
-        return syntax != nullptr && as<ZAnno::EnumAnnotationNode<ZOffsetType>>(
-                                        syntax->get_annotation()) != nullptr;
+        const auto definition = m_context.definitions.find(named->declaration);
+        return definition != m_context.definitions.end() &&
+               std::holds_alternative<EnumDefinition>(definition->second);
     }
 
     bool BodyChecker::has_empty_value(TypeId id) const {
@@ -776,8 +787,7 @@ namespace Z::Mana::Check {
             "the number does not fit " + this->describe(expression.type));
     }
 
-    std::optional<ConstantValue> BodyChecker::evaluate(ExpressionId     id,
-                                                       std::string_view rule) {
+    EvaluationResult BodyChecker::compute(ExpressionId id) {
         const auto type_of = [this](TypeId type) -> const Type& {
             // Sizes are computed before the types of the body are final, but
             // a literal can only have its default when nothing decided it yet.
@@ -803,8 +813,17 @@ namespace Z::Mana::Check {
         Evaluator evaluator(
             {m_body, type_of,
              [this](DeclId constant) { return m_module.value_of(constant); },
-             initializer});
-        auto result = evaluator.evaluate(id);
+             initializer,
+             [this](DeclId type) { return m_module.definition(type, *this); },
+             [this](DeclId type, std::uint32_t field) {
+                 return m_module.default_value(type, field);
+             }});
+        return evaluator.evaluate(id);
+    }
+
+    std::optional<ConstantValue> BodyChecker::evaluate(ExpressionId     id,
+                                                       std::string_view rule) {
+        auto result = this->compute(id);
         if (result) return std::move(*result);
 
         const auto& error = result.error();
@@ -836,13 +855,11 @@ namespace Z::Mana::Check {
         m_module(module), m_context(module.context()), m_inference(inference) {
     }
 
-    ExpressionId BodyChecker::constant(const Let& node) {
-        if (!node.get_annotation()) {
-            return this->infer(node.get_initializer());
-        }
-        return this->check(node.get_initializer(),
-                           m_module.type_of(node.get_annotation(), *this),
-                           "T-Let");
+    ExpressionId BodyChecker::constant(const Let&            node,
+                                       std::optional<TypeId> annotation) {
+        return annotation
+                   ? this->check(node.get_initializer(), *annotation, "T-Let")
+                   : this->infer(node.get_initializer());
     }
 
     const Inference& BodyChecker::inference() const {

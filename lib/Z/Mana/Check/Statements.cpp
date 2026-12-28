@@ -31,11 +31,6 @@ namespace Z::Mana::Check {
             if (const auto* let = dynamic_cast<const Let*>(declaration)) {
                 return this->let(*let, expected);
             }
-            if (const auto* type = dynamic_cast<const TypeDecl*>(declaration)) {
-                // Reports a wrong alias also when nothing uses it.
-                m_module.type_of(
-                    std::get<DeclId>(m_module.entity(type->get_id())), *this);
-            }
             this->require_unit(span, expected);
             return std::nullopt;
         }
@@ -107,6 +102,7 @@ namespace Z::Mana::Check {
                                  bool                        is_module) {
         BlockContext block{statements, 0, this->labels_of(statements)};
         m_enclosing.blocks.push_back(&block);
+        if (!is_module) m_module.declare_types(statements, *this);
         const bool is_dead_outside = m_enclosing.is_dead;
 
         auto type      = this->intern(UnitType{});

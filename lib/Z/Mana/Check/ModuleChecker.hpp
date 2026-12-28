@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../Syntax.hpp"
+#include "Evaluator.hpp"
 
 namespace Z::Mana::Check {
     using namespace Syntax;
@@ -38,6 +39,34 @@ namespace Z::Mana::Check {
             const Inference* inference;  // nullptr when the type is final
         };
         std::unordered_map<DeclId, FunctionState> m_functions;
+
+        /// The types whose definition is being worked out, and whether that
+        /// was reported as a cycle.
+        std::unordered_map<DeclId, bool> m_defining;
+        /// False while the size of the type is being worked out (WF-Size).
+        std::unordered_map<DeclId, bool> m_has_size;
+
+        /// Default values that are not checked yet.
+        std::vector<std::pair<DeclId, std::uint32_t>> m_pending_defaults;
+        /// Empty while the value is being computed.
+        std::unordered_map<
+            DeclId,
+            std::unordered_map<std::uint32_t, std::optional<EvaluationResult>>>
+            m_default_values;
+
+        class TagReader;
+
+        void       require_distinct(std::span<const NameId> names,
+                                    std::span<const Span>   spans);
+        Definition define(const TypeDecl& syntax, BodyChecker& checker);
+
+        /// Reports a type that contains itself by value.
+        void check_size(DeclId id);
+        void check_size(DeclId container, std::span<const Field> fields);
+
+        void check_default(DeclId type, std::uint32_t field,
+                           const ZExpression& node, bool is_constant);
+        void check_defaults();
 
         /// The functions of the module in groups that use each other (K7).
         /// A group comes after the ones that it uses.
@@ -79,6 +108,17 @@ namespace Z::Mana::Check {
 
         /// The type that a `type` declaration gives its name to.
         TypeId type_of(DeclId type, BodyChecker& body);
+
+        /// Checks the `type` declarations of a block, before its statements.
+        void declare_types(std::span<const ZStatement> statements,
+                           BodyChecker&                body);
+
+        /// What a struct, enum, vari or opaque type consists of. nullptr for
+        /// `str`, and after a mistake.
+        const Definition* definition(DeclId type, BodyChecker& body);
+
+        /// The value of a default, for a constant that uses it.
+        const EvaluationResult& default_value(DeclId type, std::uint32_t field);
 
         /// Checks the constant if that did not happen yet. `use` is the
         /// place that needs it.

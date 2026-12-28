@@ -120,6 +120,40 @@ namespace Z::Mana::Check {
         ExpressionId index;
     };
 
+    struct FieldExpression {
+        /// Always a struct. A field through a pointer (K8) has a Dereference
+        /// here.
+        ExpressionId  object;
+        std::uint32_t field;
+    };
+
+    struct EnumMemberExpression {
+        std::uint32_t member;
+    };
+
+    /// A positional case of a vari, as a function of its payload (T-Ctor).
+    struct ConstructorReference {
+        TypeId        type;
+        std::uint32_t item;
+    };
+
+    struct FieldValue {
+        std::uint32_t field;
+        ExpressionId  value;
+    };
+
+    /// The values are in the order of the source. The defaults of the other
+    /// fields run after them, in the order of the declaration (EC1).
+    struct StructExpression {
+        std::vector<FieldValue> fields;
+    };
+
+    /// A unit case, or a case with fields.
+    struct VariantLiteral {
+        std::uint32_t           item;
+        std::vector<FieldValue> fields;
+    };
+
     struct AssignmentExpression {
         ExpressionId target;
         ExpressionId value;
@@ -174,7 +208,9 @@ namespace Z::Mana::Check {
                      CharLiteral, StringLiteral, NullLiteral, ArrayLiteral,
                      LocalReference, DeclarationReference, BinaryExpression,
                      UnaryExpression, IncrementExpression, AddressOf,
-                     Dereference, IndexExpression, AssignmentExpression,
+                     Dereference, IndexExpression, FieldExpression,
+                     EnumMemberExpression, ConstructorReference,
+                     StructExpression, VariantLiteral, AssignmentExpression,
                      FunctionExpression, CallExpression, HeaderReference,
                      ConditionalExpression, ConstConversion>
                node;
@@ -297,7 +333,18 @@ namespace Z::Mana::Check {
         ExpressionId function;
     };
 
+    /// The default value of a struct field. It is checked in a body of its own,
+    /// and runs for each literal that omits the field.
+    struct TypedDefault {
+        TypedBody    body;
+        ExpressionId value;
+    };
+
     struct TypedModule {
+        /// By type, and then by the index of the field.
+        std::unordered_map<DeclId,
+                           std::unordered_map<std::uint32_t, TypedDefault>>
+                                                  defaults;
         std::unordered_map<DeclId, TypedConstant> constants;
         std::unordered_map<DeclId, TypedFunction> functions;
         /// The statements of `main.z`, without the module's declarations.

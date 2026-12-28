@@ -186,6 +186,14 @@ namespace Z::Mana::Check {
 
         ExpressionId address_of(const Prefix& node, Span span);
 
+        /// The left side of a call.
+        ExpressionId callee(const ZExpression& node);
+
+        /// nullptr for any other kind of type.
+        const NamedType* named(TypeId type) const;
+
+        ExpressionId member(const Member& node, Span span, bool is_called);
+
         /// Reports a place that cannot be written. `rule` is for an
         /// expression that is no place at all.
         bool require_writable(ExpressionId id, std::string_view rule);
@@ -214,6 +222,29 @@ namespace Z::Mana::Check {
                                bool is_prefix, Span span);
 
         ExpressionId assignment(const Assignment& node, Span span);
+
+        // ─────────────────────────────────────────────
+        // Values of declared types
+        // ─────────────────────────────────────────────
+
+        /// The type that a path starts with. Nothing after a mistake.
+        std::optional<TypeId> type_path(const ZExpression& node);
+
+        void report_turbofish(const Turbofish& node);
+
+        ExpressionId turbofish(const Turbofish& node, Span span);
+
+        /// `N::C`.
+        ExpressionId path(const Path& node, Span span, bool is_called);
+
+        ExpressionId constructor(TypeId type, const VariantCase& item,
+                                 std::uint32_t index, Span span);
+
+        ExpressionId struct_literal(const StructLiteral& node, Span span);
+
+        std::vector<FieldValue> field_values(const StructLiteral&   node,
+                                             std::span<const Field> fields,
+                                             std::string_view       rule);
 
         // ─────────────────────────────────────────────
         // Expressions
@@ -353,7 +384,14 @@ namespace Z::Mana::Check {
         std::vector<StatementId> main(std::span<const ZStatement> statements);
 
         /// Checks the value of a constant.
-        ExpressionId constant(const Let& node);
+        ExpressionId constant(const Let&            node,
+                              std::optional<TypeId> annotation);
+
+        /// Checks the default value of a field of this type.
+        ExpressionId field_default(const ZExpression& node, TypeId expected);
+
+        /// Computes a constant expression.
+        EvaluationResult compute(ExpressionId id);
 
         /// Computes a constant expression, and reports why it is not one.
         /// `rule` is the rule that needs a constant.

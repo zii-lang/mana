@@ -2,6 +2,7 @@
 
 #include <Z/Mana/Session.hpp>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +28,10 @@ namespace Z::Mana::Tests {
 
         Errors errors() const {
             return list(m_text, m_session.diagnostics());
+        }
+
+        std::span<const Diagnostic> diagnostics() const {
+            return m_session.diagnostics();
         }
 
         const Check::TypedModule& tree() const {

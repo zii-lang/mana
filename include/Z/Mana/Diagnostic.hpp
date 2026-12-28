@@ -56,6 +56,16 @@ namespace Z::Mana {
         /// A call with arguments that the function does not take.
         WrongArguments,
         MisplacedJump,
+        /// A mistake in the declaration of an enum or a vari.
+        InvalidDeclaration,
+        /// A type that contains itself by value.
+        InfiniteType,
+        /// A field, case or member that the type does not have.
+        UnknownMember,
+        PrivateField,
+        /// A literal with missing or repeated fields, or for a type or case
+        /// that has none.
+        WrongFields,
         /// More half-conditions or parameters than headers.
         MissingHeader,
         /// A warning.

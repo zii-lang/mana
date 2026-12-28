@@ -49,9 +49,12 @@ namespace Z::Mana::Collect {
 
             /// The first module-level `let const` of each name, while the
             /// module's declarations are collected.
-            std::unordered_map<NameId, const Let*> m_constants;
-            std::unordered_map<const Let*, bool>   m_is_constant;
-            std::unordered_set<NameId>             m_module_types;
+            std::unordered_map<NameId, const Let*>      m_constants;
+            std::unordered_map<const Let*, bool>        m_is_constant;
+            std::unordered_map<NameId, const TypeDecl*> m_module_types;
+            /// The same as m_is_constant, for the default values of fields.
+            std::unordered_map<const AST::ExpressionNode<ZOffsetType>*, bool>
+                m_is_constant_default;
 
             // ─────────────────────────────────────────────
             // Helpers
@@ -361,7 +364,8 @@ namespace Z::Mana::Collect {
                     const auto* node = declaration_in(statement);
                     if (const auto* type =
                             dynamic_cast<const TypeDecl*>(node)) {
-                        m_module_types.insert(this->intern(type->get_id()));
+                        m_module_types.try_emplace(this->intern(type->get_id()),
+                                                   type);
                     } else if (const auto* let = dynamic_cast<const Let*>(node);
                                let != nullptr && let->is_const()) {
                         m_constants.try_emplace(
@@ -416,12 +420,16 @@ namespace Z::Mana::Collect {
                 if (const auto* member = as<Member>(node)) {
                     return this->is_constant(member->get_base());
                 }
-                if (as<Path>(node) != nullptr) {
-                    return this->names_a_case(node);
+                if (const auto* path = as<Path>(node)) {
+                    // A positional case is a function until it is called.
+                    return this->names_a_case(*path) &&
+                           this->payload_size(*path) == 0;
                 }
                 if (const auto* call = as<Call>(node)) {
                     // `Shape::Circle(1)` is a vari literal, not a call.
-                    return this->names_a_case(call->get_callee()) &&
+                    const auto* path = as<Path>(call->get_callee());
+                    return path != nullptr && this->names_a_case(*path) &&
+                           this->payload_size(*path) == call->get_argc() &&
                            std::all_of(call->arg_begin(), call->arg_end(),
                                        [this](const ZExpression& argument) {
                                            return this->is_constant(argument);
@@ -429,9 +437,11 @@ namespace Z::Mana::Collect {
                 }
                 if (const auto* literal = as<StructLiteral>(node)) {
                     return std::ranges::all_of(
-                        literal->get_fields(), [this](const auto& field) {
-                            return this->is_constant(field->get_value());
-                        });
+                               literal->get_fields(),
+                               [this](const auto& field) {
+                                   return this->is_constant(field->get_value());
+                               }) &&
+                           this->has_constant_defaults(*literal);
                 }
                 return false;
             }
@@ -460,15 +470,109 @@ namespace Z::Mana::Collect {
                 }
             }
 
-            /// Whether `node` is a path such as `Color::Red`, through a type
-            /// of this module.
-            bool names_a_case(const ZExpression& node) {
-                const auto* path = as<Path>(node);
-                if (path == nullptr) return false;
-                const auto* base = as<Primary>(path->get_base());
-                return base != nullptr &&
-                       as<Literal>(base->get_value()) == nullptr &&
-                       m_module_types.contains(this->intern(base->get_value()));
+            /// The declaration of the struct, enum or vari that `node` names.
+            /// nullptr if it is not one of this file.
+            const TypeDecl* nominal_type(const ZExpression& node) {
+                const auto* primary = as<Primary>(node);
+                if (primary == nullptr ||
+                    as<Literal>(primary->get_value()) != nullptr) {
+                    return nullptr;
+                }
+                auto name = primary->get_value();
+                // As many steps as there can be aliases (K6), also in a cycle.
+                for (std::size_t i = 0;
+                     i <= m_context.declarations.size() + m_module_types.size();
+                     ++i) {
+                    const auto* type = this->type_named(name);
+                    if (type == nullptr) return nullptr;
+                    const auto* alias =
+                        as<ZAnno::NamedAnnotationNode<ZOffsetType>>(
+                            type->get_annotation());
+                    if (alias == nullptr) return type;
+                    if (alias->get_segments().size() != 1) return nullptr;
+                    name = alias->get_segments().front().name;
+                }
+                return nullptr;
+            }
+
+            const TypeDecl* type_named(const ZAtomic& name) {
+                // Constants are collected before names are resolved. Only
+                // types of the module are visible to them.
+                const auto known = m_result.names.find(name.get());
+                if (known == m_result.names.end()) {
+                    const auto type = m_module_types.find(this->intern(name));
+                    return type != m_module_types.end() ? type->second
+                                                        : nullptr;
+                }
+                const auto* id = std::get_if<DeclId>(&known->second);
+                return id != nullptr
+                           ? dynamic_cast<const TypeDecl*>(
+                                 m_context.declarations[id->value].syntax)
+                           : nullptr;
+            }
+
+            /// Whether the path is like `Color::Red`, through an enum or a vari
+            /// of this file. The name can still be missing from it.
+            bool names_a_case(const Path& path) {
+                const auto* type = this->nominal_type(path.get_base());
+                if (type == nullptr) return false;
+                const auto body = type->get_annotation();
+                return as<ZAnno::EnumAnnotationNode<ZOffsetType>>(body) !=
+                           nullptr ||
+                       as<ZAnno::VariantAnnotationNode<ZOffsetType>>(body) !=
+                           nullptr;
+            }
+
+            /// How many arguments the case takes.
+            std::size_t payload_size(const Path& path) {
+                const auto* type = this->nominal_type(path.get_base());
+                const auto* variant =
+                    as<ZAnno::VariantAnnotationNode<ZOffsetType>>(
+                        type->get_annotation());
+                if (variant == nullptr) return 0;
+                for (const auto& item: variant->get_cases()) {
+                    if (this->text(item->get_name()) ==
+                            this->text(path.get_member()) &&
+                        item->get_payload_kind() ==
+                            ZAnno::VariantPayloadKind::Positional) {
+                        return item->get_payload().size();
+                    }
+                }
+                return 0;
+            }
+
+            /// Whether the fields that a struct literal leaves out have
+            /// constants as their defaults.
+            bool has_constant_defaults(const StructLiteral& literal) {
+                const auto* type = this->nominal_type(literal.get_type());
+                const auto* structure =
+                    type != nullptr
+                        ? as<ZAnno::StructAnnotationNode<ZOffsetType>>(
+                              type->get_annotation())
+                        : nullptr;
+                if (structure == nullptr) return true;
+                return std::ranges::all_of(
+                    structure->get_fields(), [&](const auto& field) {
+                        const auto name = this->text(field->get_name());
+                        return !field->get_initializer() ||
+                               std::ranges::any_of(
+                                   literal.get_fields(),
+                                   [&](const auto& written) {
+                                       return this->text(written->get_name()) ==
+                                              name;
+                                   }) ||
+                               this->is_constant_default(
+                                   field->get_initializer());
+                    });
+            }
+
+            bool is_constant_default(const ZExpression& node) {
+                const auto [entry, inserted] =
+                    m_is_constant_default.try_emplace(node.get(), true);
+                if (!inserted) return entry->second;
+                const bool result                 = this->is_constant(node);
+                m_is_constant_default[node.get()] = result;
+                return result;
             }
 
             // ─────────────────────────────────────────────
@@ -914,6 +1018,12 @@ namespace Z::Mana::Collect {
                                    node)) {
                     if (this->is_generic(structure->get_generics())) return;
                     this->fields(structure->get_fields());
+                    for (const auto& field: structure->get_fields()) {
+                        const auto value = field->get_initializer();
+                        if (value && this->is_constant_default(value)) {
+                            m_result.constant_defaults.insert(value.get());
+                        }
+                    }
                 } else if (const auto* enumeration =
                                as<ZA::EnumAnnotationNode<ZOffsetType>>(node)) {
                     if (enumeration->get_tag_type()) {

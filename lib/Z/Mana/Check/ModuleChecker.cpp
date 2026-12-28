@@ -166,15 +166,19 @@ namespace Z::Mana::Check {
         const auto* syntax =
             dynamic_cast<const Let*>(m_context.declarations[id.value].syntax);
         assert(syntax != nullptr);
-        Inference   inference(m_context.types);
-        BodyChecker checker(*this, inference);
-        const auto  initializer = checker.constant(*syntax);
+        Inference             inference(m_context.types);
+        BodyChecker           checker(*this, inference);
+        std::optional<TypeId> annotation;
+        if (syntax->get_annotation()) {
+            annotation = this->type_of(syntax->get_annotation(), checker);
+        }
+        const auto initializer = checker.constant(*syntax, annotation);
         checker.settle();
         auto value = checker.evaluate(initializer, "K28");
         auto body  = checker.take();
 
         auto& type = m_constant_types.at(id);
-        if (!type) type = body[initializer].type;
+        if (!type) type = annotation.value_or(body[initializer].type);
         m_result.constants.emplace(
             id, TypedConstant{*type, std::move(body), initializer,
                               std::move(value)});
@@ -329,9 +333,17 @@ namespace Z::Mana::Check {
 
     TypedModule ModuleChecker::run() {
         const auto statements = statements_of(m_file);
+        {
+            // The sizes of arrays in the types are expressions.
+            Inference   inference(m_context.types);
+            BodyChecker checker(*this, inference);
+            this->declare_types(statements, checker);
+            checker.settle();
+        }
         for (const auto& group: this->function_groups()) {
             this->check_functions(group);
         }
+        this->check_defaults();
         for (const auto& statement: statements) {
             const auto* let =
                 dynamic_cast<const Let*>(declaration_in(statement));
@@ -350,6 +362,7 @@ namespace Z::Mana::Check {
         BodyChecker main(*this, inference);
         m_result.main_statements = main.main(statements);
         m_result.main            = main.take();
+        this->check_defaults();
         return std::move(m_result);
     }
 }  // namespace Z::Mana::Check

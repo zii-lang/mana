@@ -21,6 +21,23 @@ namespace Z::Mana::Tests {
                         return std::string(1, value);
                     } else if constexpr (std::is_same_v<T, std::string>) {
                         return value;
+                    } else if constexpr (std::is_same_v<T, Check::EnumValue>) {
+                        return "#" + std::to_string(value.member);
+                    } else if constexpr (std::is_same_v<T,
+                                                        Check::StructValue>) {
+                        std::string out = "{";
+                        for (const auto& field: value.fields) {
+                            if (out.size() > 1) out += " ";
+                            out += show(field);
+                        }
+                        return out + "}";
+                    } else if constexpr (std::is_same_v<T,
+                                                        Check::VariantValue>) {
+                        std::string out = "#" + std::to_string(value.item);
+                        for (const auto& part: value.payload) {
+                            out += " " + show(part);
+                        }
+                        return out;
                     } else {
                         std::string out = "[";
                         for (const auto& element: value.elements) {
@@ -34,8 +51,10 @@ namespace Z::Mana::Tests {
         }
 
         /// The value of `text` as a constant of the type, or the errors.
-        std::string value(std::string type, std::string text) {
-            const Program program("let const x : " + type + " = " + text + ";");
+        std::string value(std::string type, std::string text,
+                          std::string before = "") {
+            const Program program(before + "let const x : " + type + " = " +
+                                  text + ";");
             std::string   out;
             for (const auto& error: program.errors()) out += error + ";";
             if (!out.empty()) return out;
@@ -193,5 +212,76 @@ namespace Z::Mana::Tests {
         const Program program(text);
         EXPECT_EQ(program.errors(), Errors{});
         EXPECT_EQ(program.type("x"), "i32[1]");
+    }
+    TEST(Constant, DeclaredTypes) {
+        const std::string types =
+            "type e = enum { A, B };"
+            "type v = vari { U, P(i32, bool), F { a: i32, b: char } };"
+            "type p = struct { x: i32, y: i32 = 1 + 1, z: e = e::B };\n";
+        EXPECT_EQ(value("e", "e::B", types), "#1");
+        EXPECT_EQ(value("bool", "e::B == e::B", types), "true");
+        EXPECT_EQ(value("bool", "e::A != e::A", types), "false");
+        EXPECT_EQ(value("v", "v::U", types), "#0");
+        EXPECT_EQ(value("v", "v::P(1 + 2, true)", types), "#1 3 true");
+        // In the order of the declaration.
+        EXPECT_EQ(value("v", "v::F { b: 'c', a: 1 }", types), "#2 1 c");
+        EXPECT_EQ(value("p", "p { x: 1 }", types), "{1 2 #1}");
+        EXPECT_EQ(value("p", "p { z: e::A, x: 1, y: 3 }", types), "{1 3 #0}");
+        EXPECT_EQ(value("i32", "p { x: 1 }.y", types), "2");
+        // The size of an array, also in the function that declares the type.
+        EXPECT_EQ(Program("type q = struct { n: usize = 3 };"
+                          "let f = func() {"
+                          "    type r = struct { n: usize = q { }.n + 1 };"
+                          "    let a : u8[r { }.n];"
+                          "};")
+                      .type("a"),
+                  "u8[4]");
+    }
+
+    TEST(Constant, DefaultValuesThatAreNotConstant) {
+        const std::string types =
+            "let f = func() : usize { 1; };"
+            "type p = struct { a: usize = f(), b: usize = 1 / 0,"
+            "                  c: usize = 2 };\n";
+        // Only a constant evaluates them.
+        EXPECT_EQ(Program(types + "let x = p { };").errors(), Errors{});
+        EXPECT_EQ(Program(types + "let x : u8[p { a: 1, b: 1 }.c];").errors(),
+                  Errors{});
+        EXPECT_EQ(Program(types + "let x : u8[p { b: 1 }.c];").errors(),
+                  Errors{"K13 1:f()"});
+        EXPECT_EQ(Program(types + "let x : u8[p { a: 1 }.c];").errors(),
+                  Errors{"K28 1:1 / 0"});
+        // `x` is then a variable, which a function does not see.
+        EXPECT_EQ(Program(types + "let const x = p { };"
+                                  "let g = func() { x; };")
+                      .errors()
+                      .size(),
+                  1);
+    }
+
+    TEST(Constant, CyclesThroughTypesAreReported) {
+        EXPECT_EQ(Program("type p = struct { a: usize = p { }.a };\n"
+                          "let x : u8[p { }.a];")
+                      .errors(),
+                  Errors{"K13 1:p { }.a"});
+        EXPECT_EQ(Program("type p = struct { n: usize = c.n };\n"
+                          "let const c = p { };")
+                      .errors()
+                      .size(),
+                  1);
+        EXPECT_EQ(Program("type p =\nstruct { a: u8[p { }.b], b: usize = 1 };")
+                      .errors(),
+                  Errors{"K13 1:p"});
+    }
+
+    TEST(Constant, AWrongTypeGivesNoValue) {
+        EXPECT_EQ(Program("let const n : x[1] = [true];\n"
+                          "let a : u8[n[0] + 1]; let b : u8[n[0]];")
+                      .errors(),
+                  Errors{"WF-Named 1:x"});
+        EXPECT_EQ(Program("type p = struct { a: x };\n"
+                          "let b : u8[p { a: true }.a + 1];")
+                      .errors(),
+                  Errors{"WF-Named 1:x"});
     }
 }  // namespace Z::Mana::Tests

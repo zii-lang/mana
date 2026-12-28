@@ -3,8 +3,10 @@
 #include <Z/Mana/Diagnostic.hpp>
 #include <Z/Mana/Ids.hpp>
 #include <Z/Zaban/AST/Atomic.hpp>
+#include <Z/Zaban/AST/Expression.hpp>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -35,6 +37,11 @@ namespace Z::Mana::Collect {
         /// the first segment. Members, fields and labels are not here, because
         /// scopes do not decide them.
         std::unordered_map<const NameNode*, Entity> names;
+        /// The default values of struct fields that have the form of a constant
+        /// expression (K28).
+        std::unordered_set<
+            const Zaban::AST::ExpressionNode<Zaban::Langs::ZLang::ZOffsetType>*>
+            constant_defaults;
         /// The module-level functions that each module-level function names.
         /// Functions that name each other are checked together (K7).
         std::unordered_map<DeclId, std::vector<DeclId>> uses;

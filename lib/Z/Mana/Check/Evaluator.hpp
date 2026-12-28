@@ -2,11 +2,14 @@
 
 #include <Z/Mana/Check/Constant.hpp>
 #include <Z/Mana/Check/TypedTree.hpp>
+#include <Z/Mana/Types/Definition.hpp>
 #include <expected>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Z::Mana::Check {
     struct EvaluationError {
@@ -39,6 +42,10 @@ namespace Z::Mana::Check {
             std::function<const ConstantValue*(DeclId)> constant;
             /// The initializer of a `let const`. Nothing for a variable.
             std::function<std::optional<ExpressionId>(LocalId)> initializer;
+            std::function<const Types::Definition*(DeclId)>     definition;
+            /// The value of the default of a field.
+            std::function<EvaluationResult(DeclId, std::uint32_t)>
+                default_value;
         };
 
        private:
@@ -51,6 +58,16 @@ namespace Z::Mana::Check {
                                Span span);
         EvaluationResult index(const IndexExpression& node, Span span);
         EvaluationResult array(const ArrayLiteral& node);
+        EvaluationResult field(const FieldExpression& node);
+        EvaluationResult structure(const StructExpression& node, TypeId type,
+                                   Span span);
+        EvaluationResult variant(const VariantLiteral& node, TypeId type,
+                                 Span span);
+        EvaluationResult constructor(const CallExpression& node, Span span);
+        /// The written fields, in the order of the declaration.
+        std::expected<std::vector<std::optional<ConstantValue>>,
+                      EvaluationError>
+        fields(std::span<const FieldValue> written, std::size_t count);
         EvaluationResult local(LocalId id, Span span);
 
        public:
