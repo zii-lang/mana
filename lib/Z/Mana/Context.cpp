@@ -102,6 +102,10 @@ namespace Z::Mana {
                             types.get(type.pointee))) {
                         pointee = "(" + pointee + ")";
                     }
+                    if (std::holds_alternative<PointerType>(
+                            types.get(type.pointee))) {
+                        pointee = " " + pointee;  // `* *T`
+                    }
                     return (type.mutability == Mutability::Const ? "const *"
                                                                  : "*") +
                            pointee;

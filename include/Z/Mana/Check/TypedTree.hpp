@@ -33,6 +33,12 @@ namespace Z::Mana::Check {
         bool          operator==(const ConditionId&) const = default;
     };
 
+    /// An index into the TypedBody that holds the pattern.
+    struct PatternId {
+        std::uint32_t value;
+        bool          operator==(const PatternId&) const = default;
+    };
+
     /// A `label` of one body.
     struct LabelId {
         std::uint32_t value;
@@ -227,6 +233,52 @@ namespace Z::Mana::Check {
         ExpressionId value;
     };
 
+    /// `_`.
+    struct WildcardPattern {};
+
+    struct BindingPattern {
+        LocalId local;
+    };
+
+    struct LiteralPattern {
+        ExpressionId value;
+    };
+
+    struct EnumPattern {
+        std::uint32_t member;
+    };
+
+    struct CasePattern {
+        std::uint32_t item;
+        /// In the order of the declaration.
+        std::vector<PatternId> payload;
+    };
+
+    /// Matches what the pointer points to, and panics for `null` (P-Ptr). A
+    /// binding inside it is a pointer into that place.
+    struct PointerPattern {
+        PatternId inner;
+    };
+
+    /// Already has a diagnostic.
+    struct ErrorPattern {};
+
+    struct Pattern {
+        std::variant<WildcardPattern, BindingPattern, LiteralPattern,
+                     EnumPattern, CasePattern, PointerPattern, ErrorPattern>
+            node;
+        /// The type of the values that it is matched with. For a
+        /// BindingPattern, the type of the variable.
+        TypeId type;
+        Span   span;
+    };
+
+    /// `e is p`. The subject of `is p` is a HeaderReference.
+    struct MatchCondition {
+        ExpressionId subject;
+        PatternId    pattern;
+    };
+
     /// The right side is tested only when the left one succeeds.
     struct AndCondition {
         ConditionId left;
@@ -240,8 +292,9 @@ namespace Z::Mana::Check {
     };
 
     struct Condition {
-        std::variant<ValueCondition, AndCondition, OrCondition> node;
-        Span                                                    span;
+        std::variant<ValueCondition, MatchCondition, AndCondition, OrCondition>
+             node;
+        Span span;
     };
 
     struct ExpressionStatement {
@@ -300,11 +353,17 @@ namespace Z::Mana::Check {
         std::vector<Expression>                 expressions;
         std::vector<Statement>                  statements;
         std::vector<Condition>                  conditions;
+        std::vector<Pattern>                    patterns;
         std::unordered_map<LocalId, TypedLocal> locals;
 
         [[nodiscard]]
         const Expression& operator[](ExpressionId id) const {
             return expressions[id.value];
+        }
+
+        [[nodiscard]]
+        const Pattern& operator[](PatternId id) const {
+            return patterns[id.value];
         }
 
         [[nodiscard]]

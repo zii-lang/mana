@@ -76,9 +76,9 @@ namespace Z::Mana::Check {
         if (const auto& form = node.get_short_form()) {
             std::optional<ConditionId> condition;
             if (form->pattern) {
-                m_module.unsupported(*form->pattern, "a pattern");
-                condition = this->add_condition(
-                    ValueCondition{this->infer(form->value)}, span);
+                const auto subject = this->infer(form->value);
+                condition          = this->match(subject, form->pattern,
+                                                 m_module.span(*form->pattern));
             } else {
                 const auto value = this->check(
                     form->value, this->intern(BoolType{}), "C-Expr");
@@ -104,8 +104,13 @@ namespace Z::Mana::Check {
         }
 
         // V5 and K16. Without a value, the bodies can have any type.
-        const bool has_value =
-            !is_loop && !has_independent && node.get_else() != nullptr;
+        const bool can_have_value = !is_loop && !has_independent;
+        const auto covered =
+            can_have_value && node.get_else() == nullptr
+                ? this->coverage(node, out.clauses, out.headers.size())
+                : Coverage::Partial;
+        const bool has_value = can_have_value && (node.get_else() != nullptr ||
+                                                  covered == Coverage::Full);
         std::optional<Expected> target;
         if (has_value) {
             target =
@@ -147,6 +152,9 @@ namespace Z::Mana::Check {
             if (!expected) m_inference.unify(target->type, type);
         } else if (has_value) {
             type = target->type;
+        } else if (covered == Coverage::Unknown) {
+            // The mistake decides whether there is a value.
+            type = m_module.error();
         }
         return this->add(std::move(out), type, span);
     }
@@ -199,15 +207,19 @@ namespace Z::Mana::Check {
             }
             return this->add_condition(OrCondition{left, right}, span);
         }
-        m_module.unsupported(*node, "a pattern");
         const auto* is = as<ZAST::PatternConditionNode<ZOffsetType>>(node);
         assert(is != nullptr);
         if (is->get_subject()) {
-            this->infer(is->get_subject());
-        } else {
-            ++next;
+            return this->match(this->infer(is->get_subject()),
+                               is->get_pattern(), span);
         }
-        return this->add_condition(ValueCondition{this->add_error(span)}, span);
+        if (next < headers.size()) {
+            return this->match(this->header(headers, next++), is->get_pattern(),
+                               span);
+        }
+        m_context.report(DiagnosticCode::MissingHeader, "C-IsHalf", span,
+                         "there is no header left to match");
+        return this->match(this->add_error(span), is->get_pattern(), span);
     }
 
     ExpressionId BodyChecker::header(std::span<const ExpressionId> headers,

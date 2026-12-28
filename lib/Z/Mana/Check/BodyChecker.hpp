@@ -100,6 +100,7 @@ namespace Z::Mana::Check {
         /// How many expressions and statements have their final type.
         std::size_t m_settled            = 0;
         std::size_t m_settled_statements = 0;
+        std::size_t m_settled_patterns   = 0;
         Enclosing   m_enclosing;
         /// Between begin_function() and finish_function().
         std::optional<Signature> m_signature;
@@ -309,6 +310,55 @@ namespace Z::Mana::Check {
             Span                                          span);
 
         ConditionId add_condition(decltype(Condition::node) node, Span span);
+
+        // ─────────────────────────────────────────────
+        // Patterns
+        // ─────────────────────────────────────────────
+
+        PatternId add_pattern(decltype(Pattern::node) node, TypeId type,
+                              Span span);
+
+        ConditionId match(ExpressionId subject, const ZPattern& node,
+                          Span span);
+
+        /// `pointers` are the ones that the match has gone through, from the
+        /// outside to the inside.
+        PatternId pattern(const ZPattern& node, TypeId type,
+                          std::vector<Mutability>& pointers);
+
+        PatternId binding(const ZAtomic& name, TypeId type,
+                          std::span<const Mutability> pointers);
+
+        PatternId literal_pattern(
+            const ZAST::LiteralPatternNode<ZOffsetType>& node, TypeId type,
+            Span span);
+
+        /// `N::C`, with or without a payload.
+        PatternId case_pattern(const ZAST::NamePatternNode<ZOffsetType>& node,
+                               TypeId type, std::vector<Mutability>& pointers,
+                               Span span);
+
+        /// The same for a value of type `owner`, which is `N`.
+        PatternId case_of(const ZAST::NamePatternNode<ZOffsetType>& node,
+                          TypeId owner, const Definition* definition,
+                          std::vector<Mutability>& pointers, Span span);
+
+        PatternId fields_pattern(const ZAST::NamePatternNode<ZOffsetType>& node,
+                                 TypeId owner, const VariantCase& item,
+                                 std::uint32_t            index,
+                                 std::vector<Mutability>& pointers, Span span);
+
+        /// Gives a type to what a wrong pattern binds.
+        void arguments_of_mistake(
+            const ZAST::NamePatternNode<ZOffsetType>& node);
+
+        /// Unknown when a pattern has a mistake.
+        enum class Coverage { Full, Partial, Unknown };
+
+        /// Whether one of the clauses of an `if` always runs (T-IfFull).
+        Coverage coverage(const Conditional&      node,
+                          std::span<const Clause> clauses,
+                          std::size_t             header_count) const;
 
         // ─────────────────────────────────────────────
         // Statements

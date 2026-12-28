@@ -304,7 +304,8 @@ namespace Z::Mana::Check {
         if (const auto* local = std::get_if<LocalId>(&entity)) {
             const auto known = m_body.locals.find(*local);
             if (known == m_body.locals.end()) {
-                return this->add_error(span);  // Bound by a pattern.
+                // A mistake left it without a type.
+                return this->add_error(span);
             }
             const auto& variable = known->second;
             return this->add(
@@ -908,6 +909,10 @@ namespace Z::Mana::Check {
              std::span(m_body.statements).subspan(m_settled_statements)) {
             statement.type = m_inference.resolve_all(statement.type);
         }
+        for (auto& pattern:
+             std::span(m_body.patterns).subspan(m_settled_patterns)) {
+            pattern.type = m_inference.resolve_all(pattern.type);
+        }
         for (const auto id: m_new_locals) {
             auto& type = m_body.locals.at(id).type;
             type       = m_inference.resolve_all(type);
@@ -916,6 +921,7 @@ namespace Z::Mana::Check {
 
         m_settled            = m_body.expressions.size();
         m_settled_statements = m_body.statements.size();
+        m_settled_patterns   = m_body.patterns.size();
         m_requirements.clear();
         m_new_locals.clear();
         m_uninitialized.clear();
