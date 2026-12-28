@@ -56,6 +56,8 @@ namespace Z::Mana {
         /// A call with arguments that the function does not take.
         WrongArguments,
         MisplacedJump,
+        /// More half-conditions or parameters than headers.
+        MissingHeader,
         /// A warning.
         UnreachableCode,
         /// The operand has to name a memory location.

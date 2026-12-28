@@ -302,7 +302,11 @@ namespace Z::Mana::Check {
         const auto span   = m_module.span(*atomic);
         const auto entity = m_module.entity(atomic);
         if (const auto* local = std::get_if<LocalId>(&entity)) {
-            const auto& variable = m_body.locals.at(*local);
+            const auto known = m_body.locals.find(*local);
+            if (known == m_body.locals.end()) {
+                return this->add_error(span);  // Bound by a pattern.
+            }
+            const auto& variable = known->second;
             return this->add(
                 LocalReference{*local}, variable.type, span,
                 variable.is_const ? Mutability::Const : Mutability::Mut);
@@ -455,9 +459,14 @@ namespace Z::Mana::Check {
             return this->add(BinaryExpression{op, left, right}, boolean, span);
         }
 
+        const auto left = this->infer(node.get_left());
+        return this->apply(op, left, this->infer(node.get_right()), span);
+    }
+
+    ExpressionId BodyChecker::apply(BinaryOperator op, ExpressionId left,
+                                    ExpressionId right, Span span) {
         const auto   rule = rule_of(op);
-        ExpressionId operands[]{this->infer(node.get_left()),
-                                this->infer(node.get_right())};
+        ExpressionId operands[]{left, right};
         const bool   failed =
             this->is_error(operands[0]) || this->is_error(operands[1]);
         const auto type = this->join(operands, rule.rule);
@@ -613,7 +622,9 @@ namespace Z::Mana::Check {
                                   this->signature(*function, std::nullopt));
         }
         if (const auto* call = as<Call>(node)) {
-            return this->call(*call, span);
+            const auto function = this->infer(call->get_callee());
+            return this->call(
+                function, std::span(call->arg_begin(), call->arg_end()), span);
         }
         if (as<Member>(node) != nullptr) {
             return this->unsupported(node, "a field");
@@ -621,8 +632,8 @@ namespace Z::Mana::Check {
         if (as<StructLiteral>(node) != nullptr) {
             return this->unsupported(node, "a struct literal");
         }
-        if (as<Conditional>(node) != nullptr) {
-            return this->unsupported(node, "an `if` or `loop`");
+        if (const auto* conditional = as<Conditional>(node)) {
+            return this->conditional(*conditional, span, std::nullopt);
         }
         return this->unsupported(node, "a path");
     }
@@ -631,6 +642,12 @@ namespace Z::Mana::Check {
                                     std::string_view rule) {
         if (const auto* group = as<Group>(node)) {
             return this->check(group->inner(), expected, rule);
+        }
+        if (const auto* conditional = as<Conditional>(node)) {
+            return this->coerce(
+                this->conditional(*conditional, m_module.span(*node),
+                                  Expected{expected, rule}),
+                expected, rule);
         }
         if (const auto* function = as<Function>(node)) {
             return this->coerce(

@@ -27,6 +27,24 @@ namespace Z::Mana::Check {
         bool          operator==(const StatementId&) const = default;
     };
 
+    /// An index into the TypedBody that holds the condition.
+    struct ConditionId {
+        std::uint32_t value;
+        bool          operator==(const ConditionId&) const = default;
+    };
+
+    /// A `label` of one body.
+    struct LabelId {
+        std::uint32_t value;
+        bool          operator==(const LabelId&) const = default;
+    };
+
+    /// A `loop` of one body.
+    struct LoopId {
+        std::uint32_t value;
+        bool          operator==(const LoopId&) const = default;
+    };
+
     /// Already has a diagnostic.
     struct ErrorExpression {};
 
@@ -124,6 +142,28 @@ namespace Z::Mana::Check {
         std::vector<ExpressionId> arguments;
     };
 
+    /// The value of a header of the `if` or `loop` whose condition contains
+    /// this. A header is evaluated once for each test, before the conditions.
+    struct HeaderReference {
+        std::uint32_t index;
+    };
+
+    /// One `when`. The short form `if c => s;` has one clause and no headers.
+    struct Clause {
+        ConditionId condition;
+        /// `when all` (EC3).
+        bool        is_independent;
+        StatementId body;
+    };
+
+    struct ConditionalExpression {
+        /// Set for a `loop`.
+        std::optional<LoopId>      loop;
+        std::vector<ExpressionId>  headers;
+        std::vector<Clause>        clauses;
+        std::optional<StatementId> otherwise;
+    };
+
     /// `*T` used as `const *T` (T-Const).
     struct ConstConversion {
         ExpressionId pointer;
@@ -135,13 +175,37 @@ namespace Z::Mana::Check {
                      LocalReference, DeclarationReference, BinaryExpression,
                      UnaryExpression, IncrementExpression, AddressOf,
                      Dereference, IndexExpression, AssignmentExpression,
-                     FunctionExpression, CallExpression, ConstConversion>
+                     FunctionExpression, CallExpression, HeaderReference,
+                     ConditionalExpression, ConstConversion>
                node;
         TypeId type;
         /// Set when the expression names a memory location. Says whether that
         /// can be written.
         std::optional<Types::Mutability> place;
         Span                             span;
+    };
+
+    /// A `bool`. A half-condition and a function condition are written out with
+    /// HeaderReference.
+    struct ValueCondition {
+        ExpressionId value;
+    };
+
+    /// The right side is tested only when the left one succeeds.
+    struct AndCondition {
+        ConditionId left;
+        ConditionId right;
+    };
+
+    /// The right side is tested only when the left one fails.
+    struct OrCondition {
+        ConditionId left;
+        ConditionId right;
+    };
+
+    struct Condition {
+        std::variant<ValueCondition, AndCondition, OrCondition> node;
+        Span                                                    span;
     };
 
     struct ExpressionStatement {
@@ -162,9 +226,26 @@ namespace Z::Mana::Check {
         std::optional<ExpressionId> value;
     };
 
+    struct LabelStatement {
+        LabelId label;
+    };
+
+    struct GotoStatement {
+        LabelId label;
+    };
+
+    struct BreakStatement {
+        LoopId loop;
+    };
+
+    struct ContinueStatement {
+        LoopId loop;
+    };
+
     struct Statement {
         std::variant<ExpressionStatement, LetStatement, BlockStatement,
-                     ReturnStatement>
+                     ReturnStatement, LabelStatement, GotoStatement,
+                     BreakStatement, ContinueStatement>
              node;
         Span span;
         /// The type of its value (V1 to V4). `never` when control does not
@@ -182,11 +263,17 @@ namespace Z::Mana::Check {
     struct TypedBody {
         std::vector<Expression>                 expressions;
         std::vector<Statement>                  statements;
+        std::vector<Condition>                  conditions;
         std::unordered_map<LocalId, TypedLocal> locals;
 
         [[nodiscard]]
         const Expression& operator[](ExpressionId id) const {
             return expressions[id.value];
+        }
+
+        [[nodiscard]]
+        const Condition& operator[](ConditionId id) const {
+            return conditions[id.value];
         }
 
         [[nodiscard]]

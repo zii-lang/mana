@@ -51,11 +51,38 @@ namespace Z::Mana::Check {
             TypeId              type;
         };
 
+        struct LoopContext {
+            LoopId                id;
+            std::optional<NameId> label;
+            bool                  has_break = false;
+        };
+
+        struct LabelContext {
+            LabelId     id;
+            NameId      name;
+            Span        span;
+            std::size_t position;
+            /// A `goto` before it, that can run, leads to it.
+            bool is_reached = false;
+        };
+
+        /// A block whose statements are being checked.
+        struct BlockContext {
+            std::span<const ZStatement> statements;
+            std::size_t                 current = 0;
+            std::vector<LabelContext>   labels;
+        };
+
         /// The function that contains the code being checked.
         struct Enclosing {
             /// Empty for the statements of `main.z`, which cannot return.
             std::optional<TypeId> result;
             bool                  returns_a_value = false;
+            /// Control does not reach the code being checked.
+            bool is_dead = false;
+            /// From the outside to the inside.
+            std::vector<LoopContext>   loops;
+            std::vector<BlockContext*> blocks;
         };
 
         ModuleChecker& m_module;
@@ -76,6 +103,11 @@ namespace Z::Mana::Check {
         Enclosing   m_enclosing;
         /// Between begin_function() and finish_function().
         std::optional<Signature> m_signature;
+        std::uint32_t            m_label_count = 0;
+        std::uint32_t            m_loop_count  = 0;
+        /// The label directly before the statement being checked, if that is a
+        /// loop (K11).
+        std::optional<NameId> m_loop_label;
 
         // ─────────────────────────────────────────────
         // Helpers
@@ -167,6 +199,10 @@ namespace Z::Mana::Check {
 
         ExpressionId binary(const Binary& node, Span span);
 
+        /// Any binary operator except `&&`, `||` and `??`.
+        ExpressionId apply(BinaryOperator op, ExpressionId left,
+                           ExpressionId right, Span span);
+
         /// The operator as it is written, for messages.
         static std::string_view operator_text(BinaryOperator op);
 
@@ -198,7 +234,50 @@ namespace Z::Mana::Check {
 
         ExpressionId function(const Function& node, const Signature& signature);
 
-        ExpressionId call(const Call& node, Span span);
+        ExpressionId call(ExpressionId                 function,
+                          std::span<const ZExpression> arguments, Span span);
+
+        // ─────────────────────────────────────────────
+        // `if` and `loop`
+        // ─────────────────────────────────────────────
+
+        /// `expected` is what the `if` has to be, when that is known.
+        ExpressionId conditional(const Conditional& node, Span span,
+                                 std::optional<Expected> expected);
+
+        /// The body of a clause, which is a block of its own.
+        StatementId clause_body(const ZStatement&       node,
+                                std::optional<Expected> expected);
+
+        /// `next` is the first header that is not used yet.
+        ConditionId condition(const ZCondition&             node,
+                              std::span<const ExpressionId> headers,
+                              std::size_t&                  next);
+
+        /// `== e`, and the other comparisons of a header.
+        ExpressionId half_condition(
+            const ZAST::HalfCondition<ZOffsetType>& node,
+            std::span<const ExpressionId> headers, std::size_t& next);
+
+        /// `[] f` and `[a, b] f`, with or without a comparison.
+        ExpressionId function_condition(
+            const ZAST::FunctionConditionNode<ZOffsetType>& node,
+            std::span<const ExpressionId>                   headers);
+
+        /// Calls the function with as many headers as it takes.
+        ExpressionId pass_headers(ExpressionId                  function,
+                                  std::span<const ExpressionId> headers,
+                                  Span                          span);
+
+        ExpressionId header(std::span<const ExpressionId> headers,
+                            std::size_t                   index);
+
+        ExpressionId compare(
+            ExpressionId                                  left,
+            const ZAST::ConditionComparison<ZOffsetType>& comparison,
+            Span                                          span);
+
+        ConditionId add_condition(decltype(Condition::node) node, Span span);
 
         // ─────────────────────────────────────────────
         // Statements
@@ -225,6 +304,15 @@ namespace Z::Mana::Check {
 
         std::optional<StatementId> let(const Let&              node,
                                        std::optional<Expected> expected);
+
+        /// Finds the labels of a block before its statements are checked.
+        std::vector<LabelContext> labels_of(
+            std::span<const ZStatement> statements);
+
+        StatementId jump_to_label(const ZAtomic& name, Span span);
+
+        StatementId leave_loop(const Stmt::FlowStatement<ZOffsetType>& node,
+                               Span                                    span);
 
         StatementId flow(const Stmt::FlowStatement<ZOffsetType>& node,
                          Span                                    span);

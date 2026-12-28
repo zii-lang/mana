@@ -357,10 +357,4 @@ namespace Z::Mana::Tests {
         EXPECT_EQ(errors("let a = 1 + true;\nlet b : i32 = a;"),
                   Errors{"T-Arith 1:true"});
     }
-
-    TEST(Checker, WhatIsNotCheckedYetIsReported) {
-        for (const auto* text: {"if true => 1; endif;", "break;"}) {
-            EXPECT_EQ(errors(text).size(), 1) << text;
-        }
-    }
 }  // namespace Z::Mana::Tests

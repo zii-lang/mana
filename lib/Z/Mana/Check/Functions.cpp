@@ -78,7 +78,9 @@ namespace Z::Mana::Check {
             parameters.push_back(local);
         }
 
-        const auto outer = std::exchange(m_enclosing, {signature.result});
+        // Loops and labels outside a function are not visible in it (T-Func).
+        auto outer         = std::exchange(m_enclosing, {});
+        m_enclosing.result = signature.result;
         // The value of the body is the result (K2).
         const auto body = this->statement(node.get_body(),
                                           Expected{signature.result, "T-Func"});
@@ -86,7 +88,7 @@ namespace Z::Mana::Check {
             !m_enclosing.returns_a_value) {
             m_diverging.push_back(signature.result);
         }
-        m_enclosing = outer;
+        m_enclosing = std::move(outer);
 
         return this->add(
             FunctionExpression{std::move(parameters), signature.result, *body},
@@ -113,19 +115,20 @@ namespace Z::Mana::Check {
                               *m_signature);
     }
 
-    ExpressionId BodyChecker::call(const Call& node, Span span) {
-        const auto function = this->infer(node.get_callee());
-        auto       type     = m_body[function].type;
+    ExpressionId BodyChecker::call(ExpressionId                 function,
+                                   std::span<const ZExpression> values,
+                                   Span                         span) {
+        auto type = m_body[function].type;
 
         std::vector<ExpressionId> arguments;
         const auto                rest = [&] {
             // Finds the mistakes in arguments that belong to no parameter.
-            for (auto i = arguments.size(); i < node.get_argc(); ++i) {
-                arguments.push_back(this->infer(node.get_arg_at(i)));
+            for (auto i = arguments.size(); i < values.size(); ++i) {
+                arguments.push_back(this->infer(values[i]));
             }
         };
 
-        if (node.get_argc() == 0) {
+        if (values.size() == 0) {
             const auto unit = this->intern(UnitType{});
             if (m_inference.kind_of(type) == VariableKind::Any) {
                 const auto result =
@@ -147,8 +150,8 @@ namespace Z::Mana::Check {
             }
         }
 
-        while (arguments.size() < node.get_argc()) {
-            const auto  argument = node.get_arg_at(arguments.size());
+        while (arguments.size() < values.size()) {
+            const auto& argument = values[arguments.size()];
             const auto* callee   = std::get_if<FunctionType>(&this->get(type));
             if (callee != nullptr) {
                 arguments.push_back(
@@ -174,7 +177,7 @@ namespace Z::Mana::Check {
                 break;
             }
         }
-        if (node.get_argc() > 0 && arguments.size() == node.get_argc()) {
+        if (values.size() > 0 && arguments.size() == values.size()) {
             return this->add(CallExpression{function, std::move(arguments)},
                              type, span);
         }
@@ -188,11 +191,10 @@ namespace Z::Mana::Check {
                                  this->describe(type) +
                                      " cannot be called: it is not a function");
             } else {
-                m_context.report(
-                    DiagnosticCode::WrongArguments, "T-App",
-                    m_module.span(*node.get_arg_at(arguments.size())),
-                    "too many arguments: the call already gives " +
-                        this->describe(type));
+                m_context.report(DiagnosticCode::WrongArguments, "T-App",
+                                 m_module.span(*values[arguments.size()]),
+                                 "too many arguments: the call already gives " +
+                                     this->describe(type));
             }
         }
         rest();
