@@ -1,0 +1,213 @@
+#pragma once
+
+#include <Z/Mana/Check/Constant.hpp>
+#include <Z/Mana/Check/TypedTree.hpp>
+#include <Z/Mana/Types/Inference.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "../Syntax.hpp"
+#include "ModuleChecker.hpp"
+
+namespace Z::Mana::Check {
+    /// The types that an operator is defined for.
+    enum class OperandClass { Number, Signed, Integer, Bits, Eq, Ord };
+
+    /// Checks code whose types are inferred together.
+    class BodyChecker {
+       private:
+        /// An operator's demand on the type of its operands. It is checked
+        /// when that type is final, and never decides it (K22).
+        struct Requirement {
+            OperandClass     operands;
+            TypeId           type;
+            Span             where;
+            std::string_view rule;
+            std::string_view operation;
+        };
+
+        /// A `let` without an initializer.
+        struct Uninitialized {
+            LocalId local;
+            Span    where;
+        };
+
+        ModuleChecker&             m_module;
+        Context&                   m_context;
+        Inference                  m_inference;
+        TypedBody                  m_body;
+        std::vector<Requirement>   m_requirements;
+        std::vector<Uninitialized> m_uninitialized;
+        std::vector<LocalId>       m_new_locals;
+        /// The initializer of each `let const`.
+        std::unordered_map<LocalId, ExpressionId> m_const_initializers;
+        /// How many expressions have their final type.
+        std::size_t m_settled = 0;
+
+        // ─────────────────────────────────────────────
+        // Helpers
+        // ─────────────────────────────────────────────
+
+        TypeId intern(Type type);
+
+        /// The type as far as it is known now.
+        const Type& get(TypeId type) const;
+
+        bool is_error(ExpressionId id) const;
+
+        ExpressionId add(decltype(Expression::node) node, TypeId type,
+                         Span                      span,
+                         std::optional<Mutability> place = std::nullopt);
+
+        ExpressionId add_error(Span span);
+
+        ExpressionId unsupported(const ZExpression& node,
+                                 std::string_view   what);
+
+        StatementId add_statement(decltype(Statement::node) node, Span span);
+
+        std::string describe(TypeId type) const;
+
+        /// Reports that the type has to be known at this point. Inference
+        /// does not guess it from the way it is used.
+        void report_unknown(ExpressionId id);
+
+        void report_mismatch(TypeId actual, TypeId expected,
+                             std::string_view rule, Span where);
+
+        // ─────────────────────────────────────────────
+        // Conversions
+        // ─────────────────────────────────────────────
+
+        const PointerType* pointer(TypeId type) const;
+
+        /// Makes the expression have the expected type. Applies T-Const.
+        ExpressionId coerce(ExpressionId id, TypeId expected,
+                            std::string_view rule);
+
+        /// Gives all expressions one type, and returns it. If one of them
+        /// is a `const *T`, the others can convert to it.
+        TypeId join(std::span<ExpressionId> ids, std::string_view rule);
+
+        // ─────────────────────────────────────────────
+        // Literals
+        // ─────────────────────────────────────────────
+
+        ExpressionId integer(const ZAtomic& literal, bool is_negative,
+                             Span span);
+
+        ExpressionId literal(const ZAtomic& atomic, const Literal& node);
+
+        ExpressionId array(std::vector<ExpressionId> elements, TypeId element,
+                           Span span);
+
+        ExpressionId text_literal(LiteralKind kind, std::string_view text,
+                                  Span span);
+
+        // ─────────────────────────────────────────────
+        // Places
+        // ─────────────────────────────────────────────
+
+        ExpressionId name(const ZAtomic& atomic);
+
+        ExpressionId dereference(ExpressionId pointer, Span span);
+
+        ExpressionId dereference(const Prefix& node, Span span);
+
+        ExpressionId index(const Index& node, Span span);
+
+        ExpressionId address_of(const Prefix& node, Span span);
+
+        /// Reports a place that cannot be written. `rule` is for an
+        /// expression that is no place at all.
+        bool require_writable(ExpressionId id, std::string_view rule);
+
+        // ─────────────────────────────────────────────
+        // Operators
+        // ─────────────────────────────────────────────
+
+        void require(OperandClass operands, TypeId type, Span where,
+                     std::string_view rule, std::string_view operation);
+
+        ExpressionId binary(const Binary& node, Span span);
+
+        /// The operator as it is written, for messages.
+        static std::string_view operator_text(BinaryOperator op);
+
+        ExpressionId prefix(const Prefix& node, Span span);
+
+        ExpressionId negate(const Prefix& node, Span span);
+
+        ExpressionId increment(const ZExpression& operand, bool is_decrement,
+                               bool is_prefix, Span span);
+
+        ExpressionId assignment(const Assignment& node, Span span);
+
+        // ─────────────────────────────────────────────
+        // Expressions
+        // ─────────────────────────────────────────────
+
+        ExpressionId infer(const ZExpression& node);
+
+        /// Checks an expression where its type is known from the outside.
+        ExpressionId check(const ZExpression& node, TypeId expected,
+                           std::string_view rule);
+
+        // ─────────────────────────────────────────────
+        // Statements
+        // ─────────────────────────────────────────────
+
+        std::optional<StatementId> let(const Let& node);
+
+        // ─────────────────────────────────────────────
+        // Checks on final types
+        // ─────────────────────────────────────────────
+
+        bool satisfies(const Type& type, OperandClass operands) const;
+
+        bool is_enum(const Type& type) const;
+
+        /// Whether a `let` can leave out the value of an array element
+        /// (S5).
+        bool has_empty_value(TypeId id) const;
+
+        void check_requirement(const Requirement& requirement);
+
+        void check_empty(const Uninitialized& let);
+
+        /// Checks the range of a number, and rounds a float.
+        void finish_literal(Expression& expression);
+
+       public:
+        explicit BodyChecker(ModuleChecker& module);
+
+        /// Checks the value of a constant.
+        ExpressionId constant(const Let& node);
+
+        /// Computes a constant expression, and reports why it is not one.
+        /// `rule` is the rule that needs a constant.
+        std::optional<ConstantValue> evaluate(ExpressionId     id,
+                                              std::string_view rule);
+
+        /// The size in `T[n]` (K13).
+        std::optional<std::uint64_t> array_size(const ZExpression& node);
+
+        /// Returns nothing for a declaration, which runs nothing.
+        std::optional<StatementId> statement(const ZStatement& node);
+
+        /// Decides every type in what was checked since the last call:
+        /// applies defaults, runs the checks that need final types, and
+        /// removes the unknowns from the tree. Later code cannot change
+        /// these types any more.
+        void settle();
+
+        /// Ends the body. Everything in it must be settled.
+        TypedBody take();
+    };
+}  // namespace Z::Mana::Check

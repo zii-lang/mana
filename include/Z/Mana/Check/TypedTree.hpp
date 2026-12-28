@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Z/Mana/Check/Constant.hpp>
 #include <Z/Mana/Diagnostic.hpp>
 #include <Z/Mana/Ids.hpp>
 #include <Z/Mana/Types/Type.hpp>
@@ -30,13 +31,14 @@ namespace Z::Mana::Check {
     struct ErrorExpression {};
 
     struct IntegerLiteral {
-        std::uint64_t magnitude;
-        /// Written with a `-` directly in front (L5).
-        bool is_negative;
+        /// Negative when a `-` is written directly in front (L5).
+        Integer value;
     };
 
-    /// Its value is in the source text, until constants are evaluated.
-    struct FloatLiteral {};
+    struct FloatLiteral {
+        /// Rounded to the type of the literal.
+        double value;
+    };
 
     struct BoolLiteral {
         bool value;
@@ -172,7 +174,9 @@ namespace Z::Mana::Check {
     struct TypedConstant {
         TypeId       type;
         TypedBody    body;
-        ExpressionId value;
+        ExpressionId initializer;
+        /// Empty after a mistake.
+        std::optional<ConstantValue> value;
     };
 
     struct TypedModule {

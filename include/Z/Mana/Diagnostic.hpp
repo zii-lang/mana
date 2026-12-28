@@ -49,6 +49,10 @@ namespace Z::Mana {
         LiteralOutOfRange,
         InvalidLiteral,
         MissingInitializer,
+        /// A constant is needed, and the expression is not one (K28).
+        NotConstant,
+        /// A constant expression that would panic at run time (EC2).
+        ConstantPanics,
         /// The operand has to name a memory location.
         NotAPlace,
         /// The place can only be read.
