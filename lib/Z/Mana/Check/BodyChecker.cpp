@@ -109,9 +109,13 @@ namespace Z::Mana::Check {
     }
 
     StatementId BodyChecker::add_statement(decltype(Statement::node) node,
-                                           Span                      span) {
-        m_body.statements.push_back({std::move(node), span});
+                                           TypeId type, Span span) {
+        m_body.statements.push_back({std::move(node), span, type});
         return {static_cast<std::uint32_t>(m_body.statements.size() - 1)};
+    }
+
+    bool BodyChecker::is_never(TypeId type) const {
+        return std::holds_alternative<NeverType>(this->get(type));
     }
 
     std::string BodyChecker::describe(TypeId type) const {
@@ -166,10 +170,12 @@ namespace Z::Mana::Check {
 
     ExpressionId BodyChecker::coerce(ExpressionId id, TypeId expected,
                                      std::string_view rule) {
-        const auto  actual = m_body[id].type;
-        const auto  span   = m_body[id].span;
-        const auto* from   = this->pointer(actual);
-        const auto* to     = this->pointer(expected);
+        const auto actual = m_body[id].type;
+        const auto span   = m_body[id].span;
+        if (this->is_never(actual)) return id;  // T-Never
+
+        const auto* from = this->pointer(actual);
+        const auto* to   = this->pointer(expected);
         if (from != nullptr && to != nullptr &&
             from->mutability == Mutability::Mut &&
             to->mutability == Mutability::Const) {
@@ -194,8 +200,14 @@ namespace Z::Mana::Check {
                 const auto* type = this->pointer(m_body[id].type);
                 return type != nullptr && type->mutability == Mutability::Const;
             });
+        auto chosen = read_only;
+        if (chosen == ids.end()) {
+            chosen = std::ranges::find_if(ids, [this](ExpressionId id) {
+                return !this->is_never(m_body[id].type);
+            });
+        }
         const auto type =
-            m_body[read_only != ids.end() ? *read_only : ids.front()].type;
+            m_body[chosen != ids.end() ? *chosen : ids.front()].type;
         for (auto& id: ids) id = this->coerce(id, type, rule);
         return type;
     }
@@ -302,7 +314,17 @@ namespace Z::Mana::Check {
                              m_module.type_of_constant(*id, span), span,
                              Mutability::Const);
         }
-        // An unknown name, or a function. Both have a diagnostic.
+        if (const auto* id = std::get_if<DeclId>(&entity)) {
+            if (const auto type =
+                    m_module.type_of_function(*id, m_inference, span)) {
+                const auto* let = dynamic_cast<const Let*>(
+                    m_context.declarations[id->value].syntax);
+                return this->add(
+                    DeclarationReference{*id}, *type, span,
+                    let->is_const() ? Mutability::Const : Mutability::Mut);
+            }
+        }
+        // Has a diagnostic.
         return this->add_error(span);
     }
 
@@ -316,7 +338,7 @@ namespace Z::Mana::Check {
     ExpressionId BodyChecker::dereference(const Prefix& node, Span span) {
         const auto operand = this->infer(node.get_expr());
         const auto type    = m_body[operand].type;
-        if (this->is_error(operand)) return operand;
+        if (this->is_error(operand) || this->is_never(type)) return operand;
         if (this->pointer(type) != nullptr) {
             return this->dereference(operand, span);
         }
@@ -334,9 +356,9 @@ namespace Z::Mana::Check {
         auto       base  = this->infer(node.expr());
         const auto index = this->check(
             node.access(), this->intern(IntType{IntKind::Usize}), "P-Index");
-        if (this->is_error(base)) return base;
-
         const auto type = m_body[base].type;
+        if (this->is_error(base) || this->is_never(type)) return base;
+
         if (const auto* pointer = this->pointer(type)) {
             // `[]` sees through one pointer (K8).
             if (std::holds_alternative<ArrayType>(
@@ -587,14 +609,11 @@ namespace Z::Mana::Check {
             return this->assignment(*assignment, span);
         }
         if (const auto* function = as<Function>(node)) {
-            // Generics were reported when names were resolved.
-            if (!function->get_generics().empty()) {
-                return this->add_error(span);
-            }
-            return this->unsupported(node, "a function");
+            return this->function(*function,
+                                  this->signature(*function, std::nullopt));
         }
-        if (as<Call>(node) != nullptr) {
-            return this->unsupported(node, "a call");
+        if (const auto* call = as<Call>(node)) {
+            return this->call(*call, span);
         }
         if (as<Member>(node) != nullptr) {
             return this->unsupported(node, "a field");
@@ -612,6 +631,11 @@ namespace Z::Mana::Check {
                                     std::string_view rule) {
         if (const auto* group = as<Group>(node)) {
             return this->check(group->inner(), expected, rule);
+        }
+        if (const auto* function = as<Function>(node)) {
+            return this->coerce(
+                this->function(*function, this->signature(*function, expected)),
+                expected, rule);
         }
         // Each element is checked against the expected element type, so
         // that T-Const can apply to it.
@@ -636,49 +660,8 @@ namespace Z::Mana::Check {
         return this->coerce(this->infer(node), expected, rule);
     }
 
-    std::optional<StatementId> BodyChecker::let(const Let& node) {
-        const auto name       = node.get_identifier();
-        const auto span       = m_module.span(node);
-        const bool is_discard = m_module.text(*name) == "_";
-
-        std::optional<TypeId> type;
-        if (node.get_annotation()) {
-            type = m_module.type_of(node.get_annotation(), *this);
-        }
-
-        std::optional<ExpressionId> value;
-        if (const auto initializer = node.get_initializer()) {
-            value = type ? this->check(initializer, *type, "T-Let")
-                         : this->infer(initializer);
-            if (!type) type = m_body[*value].type;
-        } else if (node.is_const()) {
-            m_context.report(DiagnosticCode::MissingInitializer, "M1",
-                             m_module.span(*name),
-                             "a `let const` needs a value");
-            if (!type) type = m_module.error();
-        }
-
-        if (is_discard) {
-            return this->add_statement(LetStatement{{}, value}, span);
-        }
-        if (!type) {
-            // A later assignment decides it (L8).
-            type = m_inference.fresh(VariableKind::Any, "T-Let",
-                                     m_module.span(*name));
-        }
-        const auto local = std::get<LocalId>(m_module.entity(name));
-        m_body.locals.emplace(local, TypedLocal{*type, node.is_const()});
-        m_new_locals.push_back(local);
-        if (value && node.is_const()) {
-            m_const_initializers.emplace(local, *value);
-        }
-        if (!value && !node.is_const()) {
-            m_uninitialized.push_back({local, m_module.span(*name)});
-        }
-        return this->add_statement(LetStatement{local, value}, span);
-    }
-
     bool BodyChecker::satisfies(const Type& type, OperandClass operands) const {
+        if (std::holds_alternative<NeverType>(type)) return true;  // T-Never
         const auto* integer    = std::get_if<IntType>(&type);
         const bool  is_float   = std::holds_alternative<FloatType>(type);
         const bool  is_number  = integer != nullptr || is_float;
@@ -832,9 +815,8 @@ namespace Z::Mana::Check {
         return std::get<Integer>(value->value).magnitude;
     }
 
-    BodyChecker::BodyChecker(ModuleChecker& module) :
-        m_module(module), m_context(module.context()),
-        m_inference(m_context.types) {
+    BodyChecker::BodyChecker(ModuleChecker& module, Inference& inference) :
+        m_module(module), m_context(module.context()), m_inference(inference) {
     }
 
     ExpressionId BodyChecker::constant(const Let& node) {
@@ -846,53 +828,51 @@ namespace Z::Mana::Check {
                            "T-Let");
     }
 
-    std::optional<StatementId> BodyChecker::statement(const ZStatement& node) {
-        const auto span = m_module.span(*node);
-        if (const auto* expression =
-                as<Stmt::ExpressionStatement<ZOffsetType>>(node)) {
-            const auto id = this->infer(expression->get());
-            return this->add_statement(ExpressionStatement{id}, span);
-        }
-        if (const auto* block = as<Stmt::BlockStatement<ZOffsetType>>(node)) {
-            std::vector<StatementId> statements;
-            std::for_each(block->stmt_begin(), block->stmt_end(),
-                          [&](const ZStatement& inner) {
-                              if (const auto id = this->statement(inner)) {
-                                  statements.push_back(*id);
-                              }
-                          });
-            return this->add_statement(BlockStatement{std::move(statements)},
-                                       span);
-        }
-        if (const auto* declaration = declaration_in(node)) {
-            if (const auto* let = dynamic_cast<const Let*>(declaration)) {
-                return this->let(*let);
-            }
-            if (const auto* type = dynamic_cast<const TypeDecl*>(declaration)) {
-                // Reports a wrong alias also when nothing uses it.
-                m_module.type_of(
-                    std::get<DeclId>(m_module.entity(type->get_id())), *this);
-            }
-            return std::nullopt;
-        }
-        m_module.unsupported(*node, "a jump or a label");
-        return std::nullopt;
+    const Inference& BodyChecker::inference() const {
+        return m_inference;
     }
 
     void BodyChecker::settle() {
-        for (const auto& unknown: m_inference.finish()) {
-            m_context.report(DiagnosticCode::UnknownType, unknown.rule,
-                             unknown.origin,
-                             "nothing decides this type: write a type "
-                             "annotation");
+        BodyChecker* self = this;
+        settle(m_inference, std::span(&self, 1));
+    }
+
+    void BodyChecker::settle(Inference&                    inference,
+                             std::span<BodyChecker* const> bodies) {
+        for (auto* body: bodies) {
+            for (const auto result: body->m_diverging) {
+                // Nothing is returned, so nothing can decide the type.
+                if (inference.kind_of(result) == VariableKind::Any) {
+                    inference.unify(result, body->intern(NeverType{}));
+                }
+            }
+            body->m_diverging.clear();
         }
+        for (const auto& unknown: inference.finish()) {
+            bodies.front()->m_context.report(
+                DiagnosticCode::UnknownType, unknown.rule, unknown.origin,
+                "nothing decides this type: write a type annotation");
+        }
+        for (auto* body: bodies) body->finish_types();
+        inference.clear();
+    }
+
+    void BodyChecker::finish_types() {
         for (const auto& requirement: m_requirements) {
             this->check_requirement(requirement);
         }
         for (auto& expression:
              std::span(m_body.expressions).subspan(m_settled)) {
             expression.type = m_inference.resolve_all(expression.type);
+            if (auto* function =
+                    std::get_if<FunctionExpression>(&expression.node)) {
+                function->result = m_inference.resolve_all(function->result);
+            }
             this->finish_literal(expression);
+        }
+        for (auto& statement:
+             std::span(m_body.statements).subspan(m_settled_statements)) {
+            statement.type = m_inference.resolve_all(statement.type);
         }
         for (const auto id: m_new_locals) {
             auto& type = m_body.locals.at(id).type;
@@ -900,11 +880,11 @@ namespace Z::Mana::Check {
         }
         for (const auto& let: m_uninitialized) this->check_empty(let);
 
-        m_settled = m_body.expressions.size();
+        m_settled            = m_body.expressions.size();
+        m_settled_statements = m_body.statements.size();
         m_requirements.clear();
         m_new_locals.clear();
         m_uninitialized.clear();
-        m_inference.clear();
     }
 
     TypedBody BodyChecker::take() {

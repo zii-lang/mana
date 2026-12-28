@@ -38,17 +38,44 @@ namespace Z::Mana::Check {
             Span    where;
         };
 
-        ModuleChecker&             m_module;
-        Context&                   m_context;
-        Inference                  m_inference;
+        /// What a statement or an expression has to be, and the rule that
+        /// says so.
+        struct Expected {
+            TypeId           type;
+            std::string_view rule;
+        };
+
+        struct Signature {
+            std::vector<TypeId> parameters;
+            TypeId              result;
+            TypeId              type;
+        };
+
+        /// The function that contains the code being checked.
+        struct Enclosing {
+            /// Empty for the statements of `main.z`, which cannot return.
+            std::optional<TypeId> result;
+            bool                  returns_a_value = false;
+        };
+
+        ModuleChecker& m_module;
+        Context&       m_context;
+        /// Shared by functions that are checked together.
+        Inference&                 m_inference;
         TypedBody                  m_body;
         std::vector<Requirement>   m_requirements;
         std::vector<Uninitialized> m_uninitialized;
         std::vector<LocalId>       m_new_locals;
         /// The initializer of each `let const`.
         std::unordered_map<LocalId, ExpressionId> m_const_initializers;
-        /// How many expressions have their final type.
-        std::size_t m_settled = 0;
+        /// Result types of functions that never return.
+        std::vector<TypeId> m_diverging;
+        /// How many expressions and statements have their final type.
+        std::size_t m_settled            = 0;
+        std::size_t m_settled_statements = 0;
+        Enclosing   m_enclosing;
+        /// Between begin_function() and finish_function().
+        std::optional<Signature> m_signature;
 
         // ─────────────────────────────────────────────
         // Helpers
@@ -70,7 +97,10 @@ namespace Z::Mana::Check {
         ExpressionId unsupported(const ZExpression& node,
                                  std::string_view   what);
 
-        StatementId add_statement(decltype(Statement::node) node, Span span);
+        StatementId add_statement(decltype(Statement::node) node, TypeId type,
+                                  Span span);
+
+        bool is_never(TypeId type) const;
 
         std::string describe(TypeId type) const;
 
@@ -160,10 +190,44 @@ namespace Z::Mana::Check {
                            std::string_view rule);
 
         // ─────────────────────────────────────────────
+        // Functions
+        // ─────────────────────────────────────────────
+
+        Signature signature(const Function&       node,
+                            std::optional<TypeId> expected);
+
+        ExpressionId function(const Function& node, const Signature& signature);
+
+        ExpressionId call(const Call& node, Span span);
+
+        // ─────────────────────────────────────────────
         // Statements
         // ─────────────────────────────────────────────
 
-        std::optional<StatementId> let(const Let& node);
+        /// Returns nothing for a declaration, which runs nothing.
+        std::optional<StatementId> statement(const ZStatement&       node,
+                                             std::optional<Expected> expected);
+
+        /// Reports that unit is not what is expected.
+        void require_unit(Span span, std::optional<Expected> expected);
+
+        /// A statement whose value is unit.
+        StatementId unit_statement(decltype(Statement::node) node, Span span,
+                                   std::optional<Expected> expected);
+
+        StatementId block(std::span<const ZStatement> statements, Span span,
+                          std::optional<Expected> expected);
+
+        /// Checks the statements in order, and returns the type of the whole.
+        TypeId sequence(std::span<const ZStatement> statements,
+                        std::optional<Expected>     expected,
+                        std::vector<StatementId>& out, bool is_module);
+
+        std::optional<StatementId> let(const Let&              node,
+                                       std::optional<Expected> expected);
+
+        StatementId flow(const Stmt::FlowStatement<ZOffsetType>& node,
+                         Span                                    span);
 
         // ─────────────────────────────────────────────
         // Checks on final types
@@ -179,13 +243,26 @@ namespace Z::Mana::Check {
 
         void check_requirement(const Requirement& requirement);
 
+        /// The part of settle() after all unknowns have a solution.
+        void finish_types();
+
         void check_empty(const Uninitialized& let);
 
         /// Checks the range of a number, and rounds a float.
         void finish_literal(Expression& expression);
 
        public:
-        explicit BodyChecker(ModuleChecker& module);
+        BodyChecker(ModuleChecker& module, Inference& inference);
+
+        const Inference& inference() const;
+
+        /// A module-level function is checked in two parts, so that the bodies
+        /// of a group can use the signatures of all its functions (K7).
+        TypeId       begin_function(const Let& node);
+        ExpressionId finish_function(const Let& node);
+
+        /// The statements of `main.z`. Each decides its own types.
+        std::vector<StatementId> main(std::span<const ZStatement> statements);
 
         /// Checks the value of a constant.
         ExpressionId constant(const Let& node);
@@ -198,14 +275,15 @@ namespace Z::Mana::Check {
         /// The size in `T[n]` (K13).
         std::optional<std::uint64_t> array_size(const ZExpression& node);
 
-        /// Returns nothing for a declaration, which runs nothing.
-        std::optional<StatementId> statement(const ZStatement& node);
-
         /// Decides every type in what was checked since the last call:
         /// applies defaults, runs the checks that need final types, and
         /// removes the unknowns from the tree. Later code cannot change
         /// these types any more.
         void settle();
+
+        /// The same for bodies that share their unknown types.
+        static void settle(Inference&                    inference,
+                           std::span<BodyChecker* const> bodies);
 
         /// Ends the body. Everything in it must be settled.
         TypedBody take();

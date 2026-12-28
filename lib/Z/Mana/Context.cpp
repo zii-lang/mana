@@ -74,6 +74,12 @@ namespace Z::Mana {
                                .related  = std::move(related)});
     }
 
+    void Context::warn(DiagnosticCode code, std::string rule, Span where,
+                       std::string message) {
+        this->report(code, std::move(rule), where, std::move(message));
+        diagnostics.back().severity = Severity::Warning;
+    }
+
     std::string Context::describe(TypeId id) const {
         using namespace Types;
         return std::visit(

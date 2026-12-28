@@ -33,7 +33,8 @@ namespace Z::Mana::Tests {
             return m_session.package(m_id).main;
         }
 
-        /// The type of the last variable or constant with this name.
+        /// The type of the last variable, constant or function with this
+        /// name.
         std::string type(std::string_view name) const {
             const auto& package = m_session.package(m_id);
             std::string out     = "<no such name>";
@@ -41,14 +42,28 @@ namespace Z::Mana::Tests {
                  ++i) {
                 const auto& local = package.main_names.locals[i];
                 if (m_session.names().text(local.name) == name) {
-                    out = m_session.describe(
-                        package.main.main.locals.at(LocalId{i}).type);
+                    const auto look_in = [&](const Check::TypedBody& body) {
+                        const auto found = body.locals.find(LocalId{i});
+                        if (found != body.locals.end()) {
+                            out = m_session.describe(found->second.type);
+                        }
+                    };
+                    look_in(package.main.main);
+                    for (const auto& [id, function]: package.main.functions) {
+                        look_in(function.body);
+                    }
                 }
             }
             for (const auto& [id, constant]: package.main.constants) {
                 if (m_session.names().text(m_session.declaration(id).name) ==
                     name) {
                     out = m_session.describe(constant.type);
+                }
+            }
+            for (const auto& [id, function]: package.main.functions) {
+                if (m_session.names().text(m_session.declaration(id).name) ==
+                    name) {
+                    out = m_session.describe(function.type);
                 }
             }
             return out;

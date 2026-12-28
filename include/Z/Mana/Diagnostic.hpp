@@ -53,6 +53,11 @@ namespace Z::Mana {
         NotConstant,
         /// A constant expression that would panic at run time (EC2).
         ConstantPanics,
+        /// A call with arguments that the function does not take.
+        WrongArguments,
+        MisplacedJump,
+        /// A warning.
+        UnreachableCode,
         /// The operand has to name a memory location.
         NotAPlace,
         /// The place can only be read.

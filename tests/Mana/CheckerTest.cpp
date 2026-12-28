@@ -359,8 +359,7 @@ namespace Z::Mana::Tests {
     }
 
     TEST(Checker, WhatIsNotCheckedYetIsReported) {
-        for (const auto* text:
-             {"let f = func() { };", "if true => 1; endif;", "return;"}) {
+        for (const auto* text: {"if true => 1; endif;", "break;"}) {
             EXPECT_EQ(errors(text).size(), 1) << text;
         }
     }

@@ -44,6 +44,8 @@ namespace Z::Mana::Collect {
             Context&           m_context;
             Resolution         m_result;
             std::vector<Scope> m_scopes;
+            /// The module-level function whose body is being visited.
+            std::optional<DeclId> m_function;
 
             /// The first module-level `let const` of each name, while the
             /// module's declarations are collected.
@@ -93,7 +95,15 @@ namespace Z::Mana::Collect {
             /// Records what `name` refers to, and reports it if that is
             /// nothing or the wrong kind of thing.
             void refer(const ZAtomic& name, Expected expected) {
-                m_result.names[name.get()] = this->find(name, expected);
+                const auto entity          = this->find(name, expected);
+                m_result.names[name.get()] = entity;
+
+                const auto* id = std::get_if<DeclId>(&entity);
+                if (id != nullptr && m_function &&
+                    m_context.declarations[id->value].kind ==
+                        DeclKind::Function) {
+                    m_result.uses[*m_function].push_back(*id);
+                }
             }
 
             Entity find(const ZAtomic& name, Expected expected) {
@@ -509,6 +519,10 @@ namespace Z::Mana::Collect {
                 const bool is_declared = declared != m_result.names.end();
                 const auto entity =
                     is_declared ? declared->second : Entity{Unresolved{}};
+                const bool is_function =
+                    is_declared &&
+                    as<Function>(let.get_initializer()) != nullptr;
+                if (is_function) m_function = std::get<DeclId>(entity);
                 const bool is_constant =
                     is_declared &&
                     as<Function>(let.get_initializer()) == nullptr;
@@ -523,6 +537,7 @@ namespace Z::Mana::Collect {
                                    }
                                });
 
+                if (is_function) m_function.reset();
                 if (is_declared) {
                     // For the statements after it, it hides an earlier variable
                     // of the same name (K5).

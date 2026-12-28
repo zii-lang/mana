@@ -27,6 +27,9 @@ namespace Z::Mana {
         void report(DiagnosticCode code, std::string rule, Span where,
                     std::string message, std::vector<Label> related = {});
 
+        void warn(DiagnosticCode code, std::string rule, Span where,
+                  std::string message);
+
         /// The type as it is written in source, for messages.
         [[nodiscard]]
         std::string describe(TypeId type) const;

@@ -1,6 +1,8 @@
 #include "ModuleChecker.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -164,7 +166,8 @@ namespace Z::Mana::Check {
         const auto* syntax =
             dynamic_cast<const Let*>(m_context.declarations[id.value].syntax);
         assert(syntax != nullptr);
-        BodyChecker checker(*this);
+        Inference   inference(m_context.types);
+        BodyChecker checker(*this, inference);
         const auto  initializer = checker.constant(*syntax);
         checker.settle();
         auto value = checker.evaluate(initializer, "K28");
@@ -186,36 +189,167 @@ namespace Z::Mana::Check {
         return &*found->second.value;
     }
 
-    TypedModule ModuleChecker::run() {
-        BodyChecker main(*this);
+    std::vector<std::vector<DeclId>> ModuleChecker::function_groups() const {
+        // Tarjan's algorithm for strongly connected components. It keeps its
+        // own stack, because a chain of calls can be long.
+        struct Mark {
+            std::size_t index;
+            std::size_t low;
+            bool        is_open;
+        };
+        struct Visit {
+            DeclId      function;
+            std::size_t next_use;
+        };
+        static const std::vector<DeclId> no_uses;
+
+        const auto uses_of = [this](DeclId id) -> const std::vector<DeclId>& {
+            const auto found = m_names.uses.find(id);
+            return found != m_names.uses.end() ? found->second : no_uses;
+        };
+
+        std::vector<std::vector<DeclId>> groups;
+        std::unordered_map<DeclId, Mark> marks;
+        std::vector<DeclId>              open;
+        std::vector<Visit>               visits;
+
+        const auto enter = [&](DeclId id) {
+            marks.emplace(id, Mark{marks.size(), marks.size(), true});
+            open.push_back(id);
+            visits.push_back({id, 0});
+        };
         for (const auto& statement: statements_of(m_file)) {
             const auto* let =
                 dynamic_cast<const Let*>(declaration_in(statement));
-            if (let != nullptr && this->text(*let->get_identifier()) != "_") {
-                // A `let` that declares a function or a constant does not
-                // run with the statements.
-                const auto name   = let->get_identifier();
-                const auto entity = this->entity(name);
-                if (const auto* id = std::get_if<DeclId>(&entity)) {
-                    if (m_context.declarations[id->value].kind ==
-                        Collect::DeclKind::Constant) {
-                        this->type_of_constant(*id, this->span(*name));
-                    } else if (as<Function>(let->get_initializer())
-                                   ->get_generics()
-                                   .empty()) {
-                        this->unsupported(*name, "a function");
+            const auto* function =
+                let != nullptr ? as<Function>(let->get_initializer()) : nullptr;
+            if (function == nullptr || !function->get_generics().empty() ||
+                this->text(*let->get_identifier()) == "_") {
+                continue;
+            }
+            const auto root =
+                std::get<DeclId>(this->entity(let->get_identifier()));
+            if (marks.contains(root)) continue;
+
+            enter(root);
+            while (!visits.empty()) {
+                const auto  id   = visits.back().function;
+                const auto& uses = uses_of(id);
+                if (visits.back().next_use < uses.size()) {
+                    const auto use  = uses[visits.back().next_use++];
+                    const auto seen = marks.find(use);
+                    if (seen == marks.end()) {
+                        enter(use);
+                    } else if (seen->second.is_open) {
+                        auto& low = marks.at(id).low;
+                        low       = std::min(low, seen->second.index);
                     }
                     continue;
                 }
+
+                visits.pop_back();
+                const auto mark = marks.at(id);
+                if (!visits.empty()) {
+                    auto& low = marks.at(visits.back().function).low;
+                    low       = std::min(low, mark.low);
+                }
+                if (mark.low != mark.index) continue;
+
+                auto&  group = groups.emplace_back();
+                DeclId member{};
+                do {
+                    member = open.back();
+                    open.pop_back();
+                    marks.at(member).is_open = false;
+                    group.push_back(member);
+                } while (member != id);
             }
-            if (const auto id = main.statement(statement)) {
-                m_result.main_statements.push_back(*id);
-            }
-            // Each statement at the top level decides its own types. Only
-            // the code inside a function or a block is solved together.
-            main.settle();
         }
-        m_result.main = main.take();
+        return groups;
+    }
+
+    void ModuleChecker::check_functions(std::span<const DeclId> group) {
+        Inference inference(m_context.types);
+
+        struct Member {
+            DeclId                       id;
+            const Let*                   syntax;
+            std::unique_ptr<BodyChecker> checker;
+            ExpressionId                 function{};
+        };
+        std::vector<Member> members;
+        for (const auto id: group) {
+            const auto* syntax = dynamic_cast<const Let*>(
+                m_context.declarations[id.value].syntax);
+            if (!as<Function>(syntax->get_initializer())
+                     ->get_generics()
+                     .empty()) {
+                continue;  // Reported when names were resolved.
+            }
+            auto checker = std::make_unique<BodyChecker>(*this, inference);
+            m_functions.emplace(
+                id,
+                FunctionState{checker->begin_function(*syntax), &inference});
+            members.push_back({id, syntax, std::move(checker)});
+        }
+        for (auto& member: members) {
+            member.function = member.checker->finish_function(*member.syntax);
+        }
+
+        std::vector<BodyChecker*> bodies;
+        for (const auto& member: members)
+            bodies.push_back(member.checker.get());
+        if (bodies.empty()) return;
+        BodyChecker::settle(inference, bodies);
+        for (auto& member: members) {
+            auto       body           = member.checker->take();
+            const auto type           = body[member.function].type;
+            m_functions.at(member.id) = {type, nullptr};
+            m_result.functions.emplace(
+                member.id,
+                TypedFunction{type, std::move(body), member.function});
+        }
+    }
+
+    std::optional<TypeId> ModuleChecker::type_of_function(
+        DeclId function, const Inference& inference, Span use) {
+        const auto found = m_functions.find(function);
+        if (found == m_functions.end()) {
+            // A generic function, which was reported when names were resolved.
+            return std::nullopt;
+        }
+        const auto& state = found->second;
+        // Functions are checked before the code that uses them, or together
+        // with it.
+        assert(state.inference == nullptr || state.inference == &inference);
+        (void) inference;
+        (void) use;
+        return state.type;
+    }
+
+    TypedModule ModuleChecker::run() {
+        const auto statements = statements_of(m_file);
+        for (const auto& group: this->function_groups()) {
+            this->check_functions(group);
+        }
+        for (const auto& statement: statements) {
+            const auto* let =
+                dynamic_cast<const Let*>(declaration_in(statement));
+            if (let == nullptr || this->text(*let->get_identifier()) == "_") {
+                continue;
+            }
+            const auto  entity = this->entity(let->get_identifier());
+            const auto* id     = std::get_if<DeclId>(&entity);
+            if (id != nullptr && m_context.declarations[id->value].kind ==
+                                     Collect::DeclKind::Constant) {
+                this->type_of_constant(*id, this->span(*let->get_identifier()));
+            }
+        }
+
+        Inference   inference(m_context.types);
+        BodyChecker main(*this, inference);
+        m_result.main_statements = main.main(statements);
+        m_result.main            = main.take();
         return std::move(m_result);
     }
 }  // namespace Z::Mana::Check

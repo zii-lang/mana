@@ -35,5 +35,8 @@ namespace Z::Mana::Collect {
         /// the first segment. Members, fields and labels are not here, because
         /// scopes do not decide them.
         std::unordered_map<const NameNode*, Entity> names;
+        /// The module-level functions that each module-level function names.
+        /// Functions that name each other are checked together (K7).
+        std::unordered_map<DeclId, std::vector<DeclId>> uses;
     };
 }  // namespace Z::Mana::Collect

@@ -109,6 +109,21 @@ namespace Z::Mana::Check {
         std::optional<BinaryOperator> operation;
     };
 
+    /// A `func`. Its body has the type of the result, or never returns to its
+    /// end.
+    struct FunctionExpression {
+        std::vector<LocalId> parameters;
+        TypeId               result;
+        StatementId          body;
+    };
+
+    /// `f(a, b)`. When the type is a function type, some arguments are still
+    /// missing (K1).
+    struct CallExpression {
+        ExpressionId              function;
+        std::vector<ExpressionId> arguments;
+    };
+
     /// `*T` used as `const *T` (T-Const).
     struct ConstConversion {
         ExpressionId pointer;
@@ -120,7 +135,7 @@ namespace Z::Mana::Check {
                      LocalReference, DeclarationReference, BinaryExpression,
                      UnaryExpression, IncrementExpression, AddressOf,
                      Dereference, IndexExpression, AssignmentExpression,
-                     ConstConversion>
+                     FunctionExpression, CallExpression, ConstConversion>
                node;
         TypeId type;
         /// Set when the expression names a memory location. Says whether that
@@ -143,9 +158,18 @@ namespace Z::Mana::Check {
         std::vector<StatementId> statements;
     };
 
+    struct ReturnStatement {
+        std::optional<ExpressionId> value;
+    };
+
     struct Statement {
-        std::variant<ExpressionStatement, LetStatement, BlockStatement> node;
-        Span                                                            span;
+        std::variant<ExpressionStatement, LetStatement, BlockStatement,
+                     ReturnStatement>
+             node;
+        Span span;
+        /// The type of its value (V1 to V4). `never` when control does not
+        /// pass its end.
+        TypeId type;
     };
 
     struct TypedLocal {
@@ -179,8 +203,16 @@ namespace Z::Mana::Check {
         std::optional<ConstantValue> value;
     };
 
+    struct TypedFunction {
+        TypeId    type;
+        TypedBody body;
+        /// A FunctionExpression.
+        ExpressionId function;
+    };
+
     struct TypedModule {
         std::unordered_map<DeclId, TypedConstant> constants;
+        std::unordered_map<DeclId, TypedFunction> functions;
         /// The statements of `main.z`, without the module's declarations.
         TypedBody                main;
         std::vector<StatementId> main_statements;
