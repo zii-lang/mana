@@ -60,6 +60,8 @@ namespace Z::Mana {
         InvalidDeclaration,
         /// A type that contains itself by value.
         InfiniteType,
+        /// A value of an opaque type, which has no known size.
+        OpaqueValue,
         /// A field, case or member that the type does not have.
         UnknownMember,
         PrivateField,

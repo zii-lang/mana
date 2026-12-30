@@ -355,7 +355,8 @@ namespace Z::Mana::Check {
         /// Unknown when a pattern has a mistake.
         enum class Coverage { Full, Partial, Unknown };
 
-        /// Whether one of the clauses of an `if` always runs (T-IfFull).
+        /// Whether one of the clauses of an `if` always runs (T-IfFull,
+        /// T-IfShortIs).
         Coverage coverage(const Conditional&      node,
                           std::span<const Clause> clauses,
                           std::size_t             header_count) const;

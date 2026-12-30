@@ -93,10 +93,33 @@ namespace Z::Mana::Check {
             as<ZAnno::EnumAnnotationNode<ZOffsetType>>(body) != nullptr) {
             return nominal;
         }
-        return this->type_of(body, checker);
+        return this->type_or_opaque(body, checker);
+    }
+
+    bool ModuleChecker::is_opaque(TypeId type) const {
+        const auto* named = std::get_if<NamedType>(&m_context.types.get(type));
+        if (named == nullptr) return false;
+        const auto* syntax = dynamic_cast<const TypeDecl*>(
+            m_context.declarations[named->declaration.value].syntax);
+        return syntax != nullptr && syntax->get_annotation() == nullptr;
+    }
+
+    void ModuleChecker::report_opaque(TypeId type, Span where) {
+        m_context.report(DiagnosticCode::OpaqueValue, "WF-Opaque", where,
+                         "`" + m_context.describe(type) +
+                             "` is opaque, so its size is not known: use a "
+                             "pointer to it");
     }
 
     TypeId ModuleChecker::type_of(const ZAnnotation& node, BodyChecker& body) {
+        const auto type = this->type_or_opaque(node, body);
+        if (!this->is_opaque(type)) return type;
+        this->report_opaque(type, this->span(*node));
+        return this->error();
+    }
+
+    TypeId ModuleChecker::type_or_opaque(const ZAnnotation& node,
+                                         BodyChecker&       body) {
         auto& types = m_context.types;
         if (const auto* named =
                 as<ZAnno::NamedAnnotationNode<ZOffsetType>>(node)) {
@@ -104,7 +127,8 @@ namespace Z::Mana::Check {
         }
         if (const auto* pointer =
                 as<Anno::PointerAnnotation<ZOffsetType>>(node)) {
-            const auto pointee = this->type_of(pointer->get_pointee(), body);
+            const auto pointee =
+                this->type_or_opaque(pointer->get_pointee(), body);
             return types.intern(PointerType{pointee, pointer->is_const()
                                                          ? Mutability::Const
                                                          : Mutability::Mut});

@@ -368,6 +368,9 @@ namespace Z::Mana::Check {
         std::size_t header_count) const {
         std::vector<PatternRow> rows;
         bool                    is_unknown = false;
+        // `if e is p` is one clause that tests `e`, like a header.
+        const bool        is_short = node.get_short_form().has_value();
+        const std::size_t width    = is_short ? 1 : header_count;
 
         // Puts the patterns of the condition in the row. Returns false if it
         // tests something that is not a pattern of a header.
@@ -383,6 +386,10 @@ namespace Z::Mana::Check {
             if (match == nullptr) return false;
             const auto& pattern = m_body[match->pattern];
             if (has_mistake(pattern, m_body)) is_unknown = true;
+            if (is_short) {
+                row.front() = &pattern;
+                return true;
+            }
             if (const auto* header = std::get_if<HeaderReference>(
                     &m_body[match->subject].node)) {
                 row[header->index] = &pattern;
@@ -394,7 +401,7 @@ namespace Z::Mana::Check {
                    std::holds_alternative<BindingPattern>(pattern.node);
         };
         for (const auto& clause: clauses) {
-            PatternRow row(header_count, nullptr);
+            PatternRow row(width, nullptr);
             if (fill(fill, clause.condition, row)) rows.push_back(row);
         }
         if (is_unknown) return Coverage::Unknown;
@@ -403,8 +410,7 @@ namespace Z::Mana::Check {
             std::ranges::all_of(node.get_whens(), [](const auto& when) {
                 return can_be_exhaustive(when->get_condition());
             });
-        return is_possible &&
-                       covers_everything(rows, header_count, m_body, m_context)
+        return is_possible && covers_everything(rows, width, m_body, m_context)
                    ? Coverage::Full
                    : Coverage::Partial;
     }

@@ -75,6 +75,9 @@ namespace Z::Mana::Check {
 
         TypeId alias_or_nominal(DeclId id, const TypeDecl& syntax,
                                 BodyChecker& body);
+        /// The same as type_of(), but the type can be opaque: behind a
+        /// pointer, or as the meaning of an alias.
+        TypeId type_or_opaque(const ZAnnotation& node, BodyChecker& body);
         TypeId named_type(const ZAnno::NamedAnnotationNode<ZOffsetType>& node,
                           BodyChecker&                                   body);
 
@@ -103,11 +106,17 @@ namespace Z::Mana::Check {
 
         /// The type that an annotation stands for. Aliases are expanded
         /// (K6). `body` is the code around it, which can declare constants
-        /// for the size of an array.
+        /// for the size of an array. Reports a type that no value can have
+        /// (WF-Opaque).
         TypeId type_of(const ZAnnotation& node, BodyChecker& body);
 
         /// The type that a `type` declaration gives its name to.
         TypeId type_of(DeclId type, BodyChecker& body);
+
+        /// Whether the type was declared as `type N;`.
+        bool is_opaque(TypeId type) const;
+
+        void report_opaque(TypeId type, Span where);
 
         /// Checks the `type` declarations of a block, before its statements.
         void declare_types(std::span<const ZStatement> statements,

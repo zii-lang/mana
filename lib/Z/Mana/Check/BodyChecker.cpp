@@ -898,6 +898,13 @@ namespace Z::Mana::Check {
         for (auto& expression:
              std::span(m_body.expressions).subspan(m_settled)) {
             expression.type = m_inference.resolve_all(expression.type);
+            // Annotations cannot give a value an opaque type, so `*>` is the
+            // only other way to get one.
+            if (std::holds_alternative<Dereference>(expression.node) &&
+                m_module.is_opaque(expression.type)) {
+                m_module.report_opaque(expression.type, expression.span);
+                expression.type = m_module.error();
+            }
             if (auto* function =
                     std::get_if<FunctionExpression>(&expression.node)) {
                 function->result = m_inference.resolve_all(function->result);

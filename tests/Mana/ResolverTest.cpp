@@ -168,6 +168,12 @@ namespace Z::Mana::Tests {
                   Errors{"T-Func 2:a"});
     }
 
+    TEST(Resolver, UnderscoreParametersHaveNoName) {
+        EXPECT_EQ(errors("let f = func(_: i32, _: bool, a: i32) { a; };"),
+                  Errors{});
+        EXPECT_EQ(errors("let f = func(_: i32) {\n_; };"), Errors{"T-Var 2:_"});
+    }
+
     TEST(Resolver, AParameterDoesNotHideATypeInItsSignature) {
         const Program program(
             "type t = i32;\nlet f = func(t: t, u: t) : t { return t; };");

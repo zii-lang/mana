@@ -26,6 +26,15 @@ namespace Z::Mana::Tests {
         EXPECT_EQ(program.type("w"), "i32");
     }
 
+    TEST(Function, UnderscoreParametersArePartOfTheType) {
+        const Program program(
+            "let f = func(_: i32, _: bool) : char { 'a'; }; let x = f(1);"
+            "let g : i32 -> i32 -> i32 = func(_, _) { 1; };");
+        EXPECT_EQ(program.errors(), Errors{});
+        EXPECT_EQ(program.type("f"), "i32 -> bool -> char");
+        EXPECT_EQ(program.type("x"), "bool -> char");
+    }
+
     TEST(Function, TheLastStatementIsTheResult) {
         EXPECT_EQ(errors("let f = func(a: i32) : i32 { a; };"), Errors{});
         EXPECT_EQ(errors("let f = func(a: i32) : i32 { { a; } };"), Errors{});

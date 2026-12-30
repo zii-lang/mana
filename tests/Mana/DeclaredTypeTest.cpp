@@ -70,6 +70,36 @@ namespace Z::Mana::Tests {
                   Errors{"WF-Size 2:l"});
     }
 
+    TEST(TypeDeclaration, AnOpaqueTypeIsUsedThroughAPointer) {
+        EXPECT_EQ(errors("type n; type m = n;"
+                         "type s = struct { a: *n, b: const *m, c: (*n)[2] };"
+                         "let f = func(p: *n, q: const *n) : *m {"
+                         "if p == null => return p; endif; p; };"
+                         "let p : *n = null;"),
+                  Errors{});
+        const std::string n = "type n; type m = n;\n";
+        EXPECT_EQ(errors(n + "let x : n;"), Errors{"WF-Opaque 2:n"});
+        EXPECT_EQ(errors(n + "let x : m;"), Errors{"WF-Opaque 2:m"});
+        EXPECT_EQ(errors(n + "let p : *n[2];"), Errors{"WF-Opaque 2:n"});
+        EXPECT_EQ(errors(n + "type s = struct { a: n };"),
+                  Errors{"WF-Opaque 2:n"});
+        EXPECT_EQ(errors(n + "type v = vari { A(n), B { a: i32 } };"),
+                  Errors{"WF-Opaque 2:n"});
+        EXPECT_EQ(errors(n + "let f = func(a: n) { };"),
+                  Errors{"WF-Opaque 2:n"});
+        EXPECT_EQ(errors(n + "let f = func(p: *n) : n { *>p; };"),
+                  (Errors{"WF-Opaque 2:n", "WF-Opaque 2:*>p"}));
+        EXPECT_EQ(errors(n + "let f : n -> i32;"), Errors{"WF-Opaque 2:n"});
+        // One report, also when the value is used again.
+        EXPECT_EQ(errors(n + "let f = func(p: *n) { let x = *>p; let y = x; "
+                             "};"),
+                  Errors{"WF-Opaque 2:*>p"});
+        // The type of the pointer is known only later.
+        EXPECT_EQ(errors(n + "let f = func(p: *n) { let q = null; "
+                             "let x = *>q; q = p; };"),
+                  Errors{"WF-Opaque 2:*>q"});
+    }
+
     TEST(TypeDeclaration, DefaultValues) {
         EXPECT_EQ(errors("type p = struct { a: i32 =\ntrue };"),
                   Errors{"T-TypeDecl 2:true"});

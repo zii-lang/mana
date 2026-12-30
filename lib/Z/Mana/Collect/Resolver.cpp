@@ -768,7 +768,13 @@ namespace Z::Mana::Collect {
                                          "`self` can only be a parameter of a "
                                          "method in a trait or an enforce");
                         }
-                        this->bind_distinct(name, bound, "T-Func");
+                        if (this->text(name) == "_") {
+                            // It has a place in the signature, and nothing
+                            // can name it.
+                            this->add_local(name);
+                        } else {
+                            this->bind_distinct(name, bound, "T-Func");
+                        }
                     }
                     this->statement(node.get_body());
                 });

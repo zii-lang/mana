@@ -196,12 +196,24 @@ namespace Z::Mana::Tests {
     }
 
     TEST(Exhaustiveness, ShortForm) {
-        // Only `_` and a binding always match (T-IfShortIs).
+        // The same check as for clauses (T-IfShortIs).
         EXPECT_EQ(value("n is y", " => y;"), "i32");
         EXPECT_EQ(value("n is _", " => 'a';"), "char");
         EXPECT_EQ(value("n is 1", " => 'a';"), "unit");
-        EXPECT_EQ(errors("type o = vari { A(i32) }; let s = o::A(1);"
-                         "let a : i32 = if s is o::A(x) => x; endif;")
+        EXPECT_EQ(value("s is v::U", " => 1;"), "unit");
+        EXPECT_EQ(value("b is true", " => 1;"), "unit");
+        EXPECT_EQ(value("b", " => 1;"), "unit");
+        const std::string only = "type o = vari { A(i32) }; let s = o::A(1);\n";
+        EXPECT_EQ(errors(only + "let a : i32 = if s is o::A(x) => x; endif;"
+                                "let p = &>s;"
+                                "let b : *i32 = if p is o::A(x) => x; endif;"),
+                  Errors{});
+        // The pattern in it can still fail.
+        EXPECT_EQ(errors(only + "let a : i32 = if s is o::A(1) => 2; endif;"),
+                  Errors{"T-Let 3:if s is o::A(1) => 2; endif"});
+        // A loop has no value (V8).
+        EXPECT_EQ(errors(only + "let a : i32 = loop s is o::A(x) => x; "
+                                "endloop;")
                       .size(),
                   1);
     }
