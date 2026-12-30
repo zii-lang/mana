@@ -33,6 +33,8 @@ namespace Z::Mana::Types {
                     for (const auto argument: value.arguments) {
                         combine(seed, argument.value);
                     }
+                } else if constexpr (std::is_same_v<T, ParameterType>) {
+                    combine(seed, value.parameter);
                 } else if constexpr (std::is_same_v<T, InferenceType>) {
                     combine(seed, value.variable);
                 } else {

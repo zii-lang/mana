@@ -6,8 +6,8 @@ produces for a package and decides whether the package is a valid Z program:
 names, modules, types and ownership.
 
 It is at an early stage. It checks the names and types of a single `main.z`:
-functions, control flow, constants, structs, enums, varis and patterns.
-Generics, other modules, traits and ownership are not checked yet. The plan and its phases are in the
+functions, control flow, constants, structs, enums, varis, patterns and generics.
+Other modules, traits and ownership are not checked yet. The plan and its phases are in the
 [design page](https://zii-lang.github.io/design/docs/projects/mana/semantic_analysis).
 
 ## Building

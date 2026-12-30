@@ -298,9 +298,29 @@ namespace Z::Mana::Check {
                          this->intern(CharType{}), span);
     }
 
-    ExpressionId BodyChecker::name(const ZAtomic& atomic) {
+    ExpressionId BodyChecker::name(const ZAtomic&   atomic,
+                                   const Turbofish* turbofish) {
         const auto span   = m_module.span(*atomic);
         const auto entity = m_module.entity(atomic);
+        if (const auto* item = std::get_if<PreludeCase>(&entity)) {
+            const auto type = this->prelude_type(*item, span);
+            if (turbofish != nullptr) {
+                m_inference.give_up(type);
+                this->arguments_of({}, turbofish, span);
+                return this->add_error(span);
+            }
+            const auto& variant = std::get<VariantDefinition>(
+                *m_module.definition(this->named(type)->declaration, *this));
+            return this->constructor(type, variant.cases[item->item],
+                                     item->item, span);
+        }
+        if (const auto* id = std::get_if<DeclId>(&entity);
+            id != nullptr && m_context.declarations[id->value].kind ==
+                                 Collect::DeclKind::Function) {
+            return this->function_name(*id, turbofish, span);
+        }
+
+        ExpressionId out{};
         if (const auto* local = std::get_if<LocalId>(&entity)) {
             const auto known = m_body.locals.find(*local);
             if (known == m_body.locals.end()) {
@@ -308,28 +328,41 @@ namespace Z::Mana::Check {
                 return this->add_error(span);
             }
             const auto& variable = known->second;
-            return this->add(
-                LocalReference{*local}, variable.type, span,
-                variable.is_const ? Mutability::Const : Mutability::Mut);
-        }
-        if (const auto* id = std::get_if<DeclId>(&entity);
-            id != nullptr && m_context.declarations[id->value].kind ==
-                                 Collect::DeclKind::Constant) {
-            return this->add(DeclarationReference{*id},
-                             m_module.type_of_constant(*id, span), span,
-                             Mutability::Const);
-        }
-        if (const auto* id = std::get_if<DeclId>(&entity)) {
-            if (const auto type = m_module.type_of_function(*id, m_inference)) {
-                const auto* let = dynamic_cast<const Let*>(
-                    m_context.declarations[id->value].syntax);
-                return this->add(
-                    DeclarationReference{*id}, *type, span,
-                    let->is_const() ? Mutability::Const : Mutability::Mut);
+            if (!variable.type_parameters.empty()) {
+                auto arguments = this->arguments_of(variable.type_parameters,
+                                                    turbofish, span);
+                if (!arguments) return this->add_error(span);
+                const auto type = this->instantiate(
+                    variable.type, variable.type_parameters, *arguments, span);
+                // A generic function is no place (P-Var).
+                return this->add(LocalReference{*local, std::move(*arguments)},
+                                 type, span);
             }
+            out = this->add(
+                LocalReference{*local, {}}, variable.type, span,
+                variable.is_const ? Mutability::Const : Mutability::Mut);
+        } else if (const auto* id = std::get_if<DeclId>(&entity)) {
+            assert(m_context.declarations[id->value].kind ==
+                   Collect::DeclKind::Constant);
+            out = this->add(DeclarationReference{*id, {}},
+                            m_module.type_of_constant(*id, span), span,
+                            Mutability::Const);
+        } else {
+            return this->add_error(span);  // Has a diagnostic.
         }
-        // Has a diagnostic.
-        return this->add_error(span);
+        if (turbofish != nullptr && !this->is_error(out)) {
+            this->arguments_of({}, turbofish, span);
+            return this->add_error(span);
+        }
+        return out;
+    }
+
+    TypeId BodyChecker::prelude_type(const PreludeCase& item, Span span) {
+        const auto& named = std::get<NamedType>(m_context.types.get(item.type));
+        return this->fresh_type(
+            {item.type,
+             m_context.declarations[named.declaration.value].own_parameters()},
+            span);
     }
 
     ExpressionId BodyChecker::dereference(ExpressionId pointer, Span span) {
@@ -398,6 +431,7 @@ namespace Z::Mana::Check {
                              "`&>` needs a variable, or a part of one: "
                              "a temporary value has no owner to borrow "
                              "from");
+            m_inference.give_up(m_body[place].type);
             return this->add_error(span);
         }
         const bool is_const =
@@ -455,8 +489,7 @@ namespace Z::Mana::Check {
     ExpressionId BodyChecker::binary(const Binary& node, Span span) {
         const auto op = node.get_op();
         if (op == BinaryOperator::Coalesce) {
-            m_module.unsupported(node, "`??`");
-            return this->add_error(span);
+            return this->coalesce(node, span);
         }
         if (op == BinaryOperator::Land || op == BinaryOperator::Lor) {
             const auto boolean = this->intern(BoolType{});
@@ -613,9 +646,9 @@ namespace Z::Mana::Check {
                                            suffix->get_operator() == Op::SubSub,
                                            false, span);
                 case Op::Propagate:
-                    return this->unsupported(node, "`?`");
+                    return this->propagate(*suffix, span);
                 case Op::Unwrap:
-                    return this->unsupported(node, "`!!`");
+                    return this->unwrap(*suffix, span);
             }
         }
         if (const auto* index = as<Index>(node)) {
@@ -625,6 +658,9 @@ namespace Z::Mana::Check {
             return this->assignment(*assignment, span);
         }
         if (const auto* function = as<Function>(node)) {
+            if (!m_module.type_parameters(*function).empty()) {
+                return this->misplaced_generic(*function);
+            }
             return this->function(*function,
                                   this->signature(*function, std::nullopt));
         }
@@ -637,7 +673,7 @@ namespace Z::Mana::Check {
             return this->member(*member, span, false);
         }
         if (const auto* literal = as<StructLiteral>(node)) {
-            return this->struct_literal(*literal, span);
+            return this->struct_literal(*literal, span, std::nullopt);
         }
         if (const auto* conditional = as<Conditional>(node)) {
             return this->conditional(*conditional, span, std::nullopt);
@@ -661,9 +697,25 @@ namespace Z::Mana::Check {
                                   Expected{expected, rule}),
                 expected, rule);
         }
-        if (const auto* function = as<Function>(node)) {
+        if (const auto* function = as<Function>(node);
+            function != nullptr &&
+            m_module.type_parameters(*function).empty()) {
             return this->coerce(
                 this->function(*function, this->signature(*function, expected)),
+                expected, rule);
+        }
+        if (const auto* call = as<Call>(node)) {
+            const auto callee = this->callee(call->get_callee());
+            return this->coerce(
+                this->call(callee,
+                           std::span(call->arg_begin(), call->arg_end()),
+                           m_module.span(*node), Expected{expected, rule}),
+                expected, rule);
+        }
+        if (const auto* literal = as<StructLiteral>(node)) {
+            return this->coerce(
+                this->struct_literal(*literal, m_module.span(*node),
+                                     Expected{expected, rule}),
                 expected, rule);
         }
         // Each element is checked against the expected element type, so
@@ -851,8 +903,10 @@ namespace Z::Mana::Check {
         return std::get<Integer>(value->value).magnitude;
     }
 
-    BodyChecker::BodyChecker(ModuleChecker& module, Inference& inference) :
-        m_module(module), m_context(module.context()), m_inference(inference) {
+    BodyChecker::BodyChecker(ModuleChecker& module, Inference& inference,
+                             std::optional<DeclId> function) :
+        m_module(module), m_context(module.context()), m_inference(inference),
+        m_function(function) {
     }
 
     ExpressionId BodyChecker::constant(const Let&            node,
@@ -873,6 +927,8 @@ namespace Z::Mana::Check {
 
     void BodyChecker::settle(Inference&                    inference,
                              std::span<BodyChecker* const> bodies) {
+        while (finish_copies(inference, bodies, false)) {
+        }
         for (auto* body: bodies) {
             for (const auto result: body->m_diverging) {
                 // Nothing is returned, so nothing can decide the type.
@@ -882,7 +938,23 @@ namespace Z::Mana::Check {
             }
             body->m_diverging.clear();
         }
+        while (finish_copies(inference, bodies, false)) {
+        }
+        // What is left depends on literals, or on other copies. Each round
+        // decides at least one more of them.
+        std::size_t rounds = 0;
+        for (const auto* body: bodies) rounds += body->m_copies.size();
+        for (; rounds > 0; --rounds) finish_copies(inference, bodies, true);
+        for (auto* body: bodies) body->m_copies.clear();
+
+        std::optional<Span> last;
         for (const auto& unknown: inference.finish()) {
+            // Several type arguments of one name are one mistake.
+            if (last && last->range.begin == unknown.origin.range.begin &&
+                last->range.end == unknown.origin.range.end) {
+                continue;
+            }
+            last = unknown.origin;
             bodies.front()->m_context.report(
                 DiagnosticCode::UnknownType, unknown.rule, unknown.origin,
                 "nothing decides this type: write a type annotation");
@@ -892,6 +964,17 @@ namespace Z::Mana::Check {
     }
 
     void BodyChecker::finish_types() {
+        m_module.check_written_types();
+        const auto finish_arguments = [this](std::vector<TypeId>& arguments,
+                                             Span                 where) {
+            for (auto& argument: arguments) {
+                argument = m_inference.resolve_all(argument);
+                // The body is checked once, for every type that has a size.
+                if (m_module.is_opaque(argument)) {
+                    m_module.report_opaque(argument, where);
+                }
+            }
+        };
         for (const auto& requirement: m_requirements) {
             this->check_requirement(requirement);
         }
@@ -908,6 +991,22 @@ namespace Z::Mana::Check {
             if (auto* function =
                     std::get_if<FunctionExpression>(&expression.node)) {
                 function->result = m_inference.resolve_all(function->result);
+            } else if (auto* local =
+                           std::get_if<LocalReference>(&expression.node)) {
+                finish_arguments(local->type_arguments, expression.span);
+            } else if (auto* declared = std::get_if<DeclarationReference>(
+                           &expression.node)) {
+                finish_arguments(declared->type_arguments, expression.span);
+            } else if (auto* constructor = std::get_if<ConstructorReference>(
+                           &expression.node)) {
+                constructor->type = m_inference.resolve_all(constructor->type);
+                m_module.check_inferred_type(constructor->type,
+                                             expression.span);
+            } else if (std::holds_alternative<StructExpression>(
+                           expression.node) ||
+                       std::holds_alternative<VariantLiteral>(
+                           expression.node)) {
+                m_module.check_inferred_type(expression.type, expression.span);
             }
             this->finish_literal(expression);
         }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <ranges>
 #include <utility>
@@ -62,12 +63,9 @@ namespace Z::Mana::Check {
 
     ExpressionId BodyChecker::function(const Function&  node,
                                        const Signature& signature) {
-        const auto span = m_module.span(node);
-        if (!node.get_generics().empty()) {
-            // Reported when names were resolved, and its names are unknown.
-            return this->add_error(span);
-        }
-
+        const auto span            = m_module.span(node);
+        const auto type_parameters = m_module.type_parameters(node);
+        m_module.check_default_arguments(type_parameters, *this);
         std::vector<LocalId> parameters;
         for (std::size_t i = 0; i < node.get_argc(); ++i) {
             const auto local = std::get<LocalId>(
@@ -91,17 +89,22 @@ namespace Z::Mana::Check {
         m_enclosing = std::move(outer);
 
         return this->add(
-            FunctionExpression{std::move(parameters), signature.result, *body},
+            FunctionExpression{{type_parameters.begin(), type_parameters.end()},
+                               std::move(parameters),
+                               signature.result,
+                               *body},
             signature.type, span);
     }
 
     TypeId BodyChecker::begin_function(const Let& node) {
         std::optional<TypeId> expected;
-        if (node.get_annotation()) {
+        const auto&           function = *as<Function>(node.get_initializer());
+        // The annotation of a generic one was reported.
+        if (node.get_annotation() &&
+            m_module.type_parameters(function).empty()) {
             expected = m_module.type_of(node.get_annotation(), *this);
         }
-        m_signature =
-            this->signature(*as<Function>(node.get_initializer()), expected);
+        m_signature = this->signature(function, expected);
         if (expected && !m_inference.unify(m_signature->type, *expected)) {
             this->report_mismatch(m_signature->type, *expected, "T-Let",
                                   m_module.span(*node.get_initializer()));
@@ -117,7 +120,8 @@ namespace Z::Mana::Check {
 
     ExpressionId BodyChecker::call(ExpressionId                 function,
                                    std::span<const ZExpression> values,
-                                   Span                         span) {
+                                   Span                         span,
+                                   std::optional<Expected>      expected) {
         auto type = m_body[function].type;
 
         std::vector<ExpressionId> arguments;
@@ -127,6 +131,24 @@ namespace Z::Mana::Check {
                 arguments.push_back(this->infer(values[i]));
             }
         };
+
+        if (expected) {
+            auto        result = type;
+            std::size_t count  = 0;
+            while (count < std::max<std::size_t>(values.size(), 1)) {
+                const auto* callee =
+                    std::get_if<FunctionType>(&this->get(result));
+                if (callee == nullptr) break;
+                result = callee->result;
+                ++count;
+            }
+            if (count > 0 && count >= values.size() &&
+                !this->expect(result, *expected, span)) {
+                m_inference.give_up(type);
+                rest();
+                return this->add_error(span);
+            }
+        }
 
         if (values.size() == 0) {
             const auto unit = this->intern(UnitType{});
@@ -143,6 +165,7 @@ namespace Z::Mana::Check {
                         DiagnosticCode::WrongArguments, "T-App0", span,
                         "this function needs an argument of type " +
                             this->describe(callee->parameter));
+                    m_inference.give_up(type);
                     return this->add_error(span);
                 }
                 return this->add(CallExpression{function, {}}, callee->result,
@@ -197,6 +220,7 @@ namespace Z::Mana::Check {
                                      this->describe(type));
             }
         }
+        m_inference.give_up(m_body[function].type);
         rest();
         return this->is_never(type) ? function : this->add_error(span);
     }

@@ -85,10 +85,15 @@ namespace Z::Mana::Check {
 
     struct LocalReference {
         LocalId local;
+        /// One for each type parameter of a generic function.
+        std::vector<TypeId> type_arguments;
     };
 
+    /// A function or a constant of the module.
     struct DeclarationReference {
         DeclId declaration;
+        /// One for each type parameter of a generic function.
+        std::vector<TypeId> type_arguments;
     };
 
     struct BinaryExpression {
@@ -170,6 +175,9 @@ namespace Z::Mana::Check {
     /// A `func`. Its body has the type of the result, or never returns to its
     /// end.
     struct FunctionExpression {
+        /// Empty when it is not generic. The types in the body are in terms of
+        /// these.
+        std::vector<TypeId>  type_parameters;
         std::vector<LocalId> parameters;
         TypeId               result;
         StatementId          body;
@@ -204,6 +212,17 @@ namespace Z::Mana::Check {
         std::optional<StatementId> otherwise;
     };
 
+    /// `e?`: the payload of a `Some` or an `Ok`. Any other value is returned
+    /// from the function, as the type of its result.
+    struct PropagateExpression {
+        ExpressionId operand;
+    };
+
+    /// `e!!`: the payload of a `Some` or an `Ok`. Any other value panics.
+    struct UnwrapExpression {
+        ExpressionId operand;
+    };
+
     /// `*T` used as `const *T` (T-Const).
     struct ConstConversion {
         ExpressionId pointer;
@@ -218,7 +237,8 @@ namespace Z::Mana::Check {
                      EnumMemberExpression, ConstructorReference,
                      StructExpression, VariantLiteral, AssignmentExpression,
                      FunctionExpression, CallExpression, HeaderReference,
-                     ConditionalExpression, ConstConversion>
+                     ConditionalExpression, PropagateExpression,
+                     UnwrapExpression, ConstConversion>
                node;
         TypeId type;
         /// Set when the expression names a memory location. Says whether that
@@ -345,6 +365,8 @@ namespace Z::Mana::Check {
     struct TypedLocal {
         TypeId type;
         bool   is_const;  // `let const` (M1)
+        /// Set for a generic function. `type` is in terms of these.
+        std::vector<TypeId> type_parameters = {};
     };
 
     /// The code of `main.z`, a constant or a function. Its types have no

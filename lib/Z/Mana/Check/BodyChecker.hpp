@@ -45,6 +45,16 @@ namespace Z::Mana::Check {
             std::string_view rule;
         };
 
+        /// A part of the type of a generic function that was not known when the
+        /// function was used. `type` stands for it at that use.
+        struct Copy {
+            TypeId              original;
+            TypeId              type;
+            std::vector<TypeId> parameters;
+            std::vector<TypeId> arguments;
+            Span                span;
+        };
+
         struct Signature {
             std::vector<TypeId> parameters;
             TypeId              result;
@@ -88,10 +98,13 @@ namespace Z::Mana::Check {
         ModuleChecker& m_module;
         Context&       m_context;
         /// Shared by functions that are checked together.
-        Inference&                 m_inference;
+        Inference& m_inference;
+        /// The module-level function that this is.
+        std::optional<DeclId>      m_function;
         TypedBody                  m_body;
         std::vector<Requirement>   m_requirements;
         std::vector<Uninitialized> m_uninitialized;
+        std::vector<Copy>          m_copies;
         std::vector<LocalId>       m_new_locals;
         /// The initializer of each `let const`.
         std::unordered_map<LocalId, ExpressionId> m_const_initializers;
@@ -177,7 +190,12 @@ namespace Z::Mana::Check {
         // Places
         // ─────────────────────────────────────────────
 
-        ExpressionId name(const ZAtomic& atomic);
+        /// `turbofish` holds the type arguments, if they are written.
+        ExpressionId name(const ZAtomic&   atomic,
+                          const Turbofish* turbofish = nullptr);
+
+        ExpressionId function_name(DeclId id, const Turbofish* turbofish,
+                                   Span span);
 
         ExpressionId dereference(ExpressionId pointer, Span span);
 
@@ -228,10 +246,53 @@ namespace Z::Mana::Check {
         // Values of declared types
         // ─────────────────────────────────────────────
 
-        /// The type that a path starts with. Nothing after a mistake.
+        /// The type that a path starts with. Its type arguments are unknown
+        /// if they are not written. Nothing after a mistake.
         std::optional<TypeId> type_path(const ZExpression& node);
 
-        void report_turbofish(const Turbofish& node);
+        /// The arguments of `f::<…>`, or unknown ones. Nothing if their number
+        /// is wrong.
+        std::optional<std::vector<TypeId>> arguments_of(
+            std::span<const TypeId> parameters, const Turbofish* turbofish,
+            Span span);
+
+        /// The type of a field or a payload of a value of type `owner`.
+        TypeId part_of(TypeId owner, TypeId part);
+
+        /// Unknown types for these type parameters.
+        std::vector<TypeId> fresh_arguments(std::span<const TypeId> parameters,
+                                            Span                    span);
+        TypeId              prelude_type(const PreludeCase& item, Span span);
+        TypeId fresh_type(const ModuleChecker::TypeName& name, Span span);
+
+        /// The type of a generic function at one use (T-Var).
+        TypeId instantiate(TypeId scheme, std::span<const TypeId> parameters,
+                           std::span<const TypeId> arguments, Span span);
+
+        /// Compares the copies with their originals. Leaves the ones whose
+        /// original is not known, unless this is the last call.
+        static bool finish_copies(Inference&                    inference,
+                                  std::span<BodyChecker* const> bodies,
+                                  bool                          is_last);
+
+        /// A generic function that has no name.
+        ExpressionId misplaced_generic(const Function& node);
+
+        /// What `e?`, `e!!` and `e ?? d` need to know about `e`.
+        struct Fallible {
+            TypeId value;
+            /// Set for a `result`.
+            std::optional<TypeId> error;
+        };
+
+        /// Reports a value that is no `option` or `result`.
+        std::optional<Fallible> fallible(ExpressionId     id,
+                                         std::string_view operation,
+                                         std::string_view rule);
+
+        ExpressionId propagate(const Suffix& node, Span span);
+        ExpressionId unwrap(const Suffix& node, Span span);
+        ExpressionId coalesce(const Binary& node, Span span);
 
         ExpressionId turbofish(const Turbofish& node, Span span);
 
@@ -241,9 +302,11 @@ namespace Z::Mana::Check {
         ExpressionId constructor(TypeId type, const VariantCase& item,
                                  std::uint32_t index, Span span);
 
-        ExpressionId struct_literal(const StructLiteral& node, Span span);
+        ExpressionId struct_literal(const StructLiteral& node, Span span,
+                                    std::optional<Expected> expected);
 
         std::vector<FieldValue> field_values(const StructLiteral&   node,
+                                             TypeId                 owner,
                                              std::span<const Field> fields,
                                              std::string_view       rule);
 
@@ -267,7 +330,13 @@ namespace Z::Mana::Check {
         ExpressionId function(const Function& node, const Signature& signature);
 
         ExpressionId call(ExpressionId                 function,
-                          std::span<const ZExpression> arguments, Span span);
+                          std::span<const ZExpression> arguments, Span span,
+                          std::optional<Expected> expected = std::nullopt);
+
+        /// Lets the expected type decide the unknown parts of `type`, so that
+        /// the parts of the expression can convert to theirs (T-Const).
+        /// Returns false after reporting that the types cannot be equal.
+        bool expect(TypeId type, Expected expected, Span span);
 
         // ─────────────────────────────────────────────
         // `if` and `loop`
@@ -422,7 +491,8 @@ namespace Z::Mana::Check {
         void finish_literal(Expression& expression);
 
        public:
-        BodyChecker(ModuleChecker& module, Inference& inference);
+        BodyChecker(ModuleChecker& module, Inference& inference,
+                    std::optional<DeclId> function = std::nullopt);
 
         const Inference& inference() const;
 

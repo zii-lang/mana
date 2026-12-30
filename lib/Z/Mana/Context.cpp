@@ -1,7 +1,10 @@
 #include <Z/Mana/Context.hpp>
-#include <cassert>
+#include <cstddef>
+#include <initializer_list>
+#include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace Z::Mana {
     namespace {
@@ -56,13 +59,69 @@ namespace Z::Mana {
 
         // The type of string literals (S1). The prelude will declare it as a
         // struct with private fields (S8, S9).
-        const auto str =
-            DeclId{static_cast<std::uint32_t>(declarations.size())};
+        str = DeclId{static_cast<std::uint32_t>(declarations.size())};
         declarations.push_back({.kind   = Collect::DeclKind::Type,
                                 .name   = names.intern("str"),
                                 .span   = std::nullopt,
                                 .syntax = nullptr});
         add("str", NamedType{str, {}});
+
+        // `option` and `result` as the error handling page declares them.
+        // Nothing reports a place in them, so their spans are empty.
+        const Span nowhere{{}, {0, 0}};
+        const auto add_vari =
+            [&](std::string_view                        name,
+                std::initializer_list<std::string_view> parameters,
+                std::initializer_list<
+                    std::pair<std::string_view, std::optional<std::size_t>>>
+                    cases) {
+                const auto id =
+                    DeclId{static_cast<std::uint32_t>(declarations.size())};
+                std::vector<TypeId> types_of_parameters;
+                for (const auto parameter: parameters) {
+                    types_of_parameters.push_back(this->add_type_parameter(
+                        {names.intern(parameter), nullptr, false}));
+                }
+                declarations.push_back(
+                    {.kind            = Collect::DeclKind::Type,
+                     .name            = names.intern(name),
+                     .span            = std::nullopt,
+                     .syntax          = nullptr,
+                     .type_parameters = types_of_parameters});
+                add(name, NamedType{id, types_of_parameters});
+
+                VariantDefinition definition{
+                    types.intern(IntType{IntKind::U32}), {}};
+                for (const auto& [text, payload]: cases) {
+                    const auto index =
+                        static_cast<std::uint32_t>(definition.cases.size());
+                    VariantCase one{names.intern(text),
+                                    nowhere,
+                                    Check::Integer{index, false},
+                                    PayloadKind::Unit,
+                                    {}};
+                    if (payload) {
+                        one.kind = PayloadKind::Positional;
+                        one.payload.push_back({std::nullopt,
+                                               types_of_parameters[*payload],
+                                               nowhere, false, false});
+                    }
+                    definition.cases.push_back(std::move(one));
+                    prelude_cases.emplace(
+                        names.intern(text),
+                        PreludeCase{prelude.at(names.intern(name)), index});
+                }
+                definitions.emplace(id, std::move(definition));
+                return id;
+            };
+        option = add_vari("option", {"T"}, {{"Some", 0}, {"None", {}}});
+        result = add_vari("result", {"T", "E"}, {{"Ok", 0}, {"Err", 1}});
+    }
+
+    TypeId Context::add_type_parameter(Collect::TypeParameter parameter) {
+        type_parameters.push_back(parameter);
+        return types.intern(Types::ParameterType{
+            static_cast<std::uint32_t>(type_parameters.size() - 1)});
     }
 
     void Context::report(DiagnosticCode code, std::string rule, Span where,
@@ -127,10 +186,18 @@ namespace Z::Mana {
                     }
                     return parameter + " -> " + this->describe(type.result);
                 } else if constexpr (std::is_same_v<T, NamedType>) {
-                    assert(type.arguments.empty() &&
-                           "generic types are not checked yet");
-                    return std::string(
+                    auto out = std::string(
                         names.text(declarations[type.declaration.value].name));
+                    if (type.arguments.empty()) return out;
+                    out += "<";
+                    for (std::size_t i = 0; i < type.arguments.size(); ++i) {
+                        if (i > 0) out += ", ";
+                        out += this->describe(type.arguments[i]);
+                    }
+                    return out + ">";
+                } else if constexpr (std::is_same_v<T, ParameterType>) {
+                    return std::string(
+                        names.text(type_parameters[type.parameter].name));
                 } else {
                     // An unknown, or a type that was already reported.
                     static_assert(std::is_same_v<T, InferenceType> ||

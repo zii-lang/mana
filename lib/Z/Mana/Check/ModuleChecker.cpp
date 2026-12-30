@@ -1,5 +1,6 @@
 #include "ModuleChecker.hpp"
 
+#include <Z/Mana/Types/Substitution.hpp>
 #include <algorithm>
 #include <cassert>
 #include <memory>
@@ -79,16 +80,13 @@ namespace Z::Mana::Check {
 
     TypeId ModuleChecker::alias_or_nominal(DeclId id, const TypeDecl& syntax,
                                            BodyChecker& checker) {
-        const auto  body    = syntax.get_annotation();
-        const auto  nominal = m_context.types.intern(NamedType{id, {}});
+        const auto body    = syntax.get_annotation();
+        const auto nominal = m_context.types.intern(
+            NamedType{id, m_context.declarations[id.value].type_parameters});
         const auto* structure =
             as<ZAnno::StructAnnotationNode<ZOffsetType>>(body);
         const auto* variant =
             as<ZAnno::VariantAnnotationNode<ZOffsetType>>(body);
-        if ((structure != nullptr && !structure->get_generics().empty()) ||
-            (variant != nullptr && !variant->get_generics().empty())) {
-            return this->error();  // Reported when names were resolved.
-        }
         if (body == nullptr || structure != nullptr || variant != nullptr ||
             as<ZAnno::EnumAnnotationNode<ZOffsetType>>(body) != nullptr) {
             return nominal;
@@ -151,9 +149,9 @@ namespace Z::Mana::Check {
     TypeId ModuleChecker::named_type(
         const ZAnno::NamedAnnotationNode<ZOffsetType>& node,
         BodyChecker&                                   body) {
-        const auto& first  = node.get_segments().front();
-        const auto  entity = this->entity(first.name);
-        if (std::holds_alternative<Collect::Unresolved>(entity)) {
+        const auto& first = node.get_segments().front();
+        if (std::holds_alternative<Collect::Unresolved>(
+                this->entity(first.name))) {
             return this->error();
         }
         if (node.get_segments().size() > 1) {
@@ -161,18 +159,13 @@ namespace Z::Mana::Check {
             return this->error();
         }
 
-        const auto* prelude = std::get_if<TypeId>(&entity);
-        const auto  type = prelude != nullptr
-                               ? *prelude
-                               : this->type_of(std::get<DeclId>(entity), body);
-        if (!first.arguments.empty() && type != this->error()) {
-            m_context.report(DiagnosticCode::WrongTypeArguments, "WF-Named",
-                             this->span(node),
-                             "`" + std::string(this->text(*first.name)) +
-                                 "` has no type parameters");
-            return this->error();
-        }
-        return type;
+        const auto name = this->type_named(first.name, body);
+        if (!name) return this->error();
+        const auto arguments = this->type_arguments(
+            name->parameters, first.arguments,
+            {this->text(*first.name), "WF-Named", this->span(node)}, body);
+        if (!arguments) return this->error();
+        return this->apply(*name, *arguments, this->span(node));
     }
 
     TypeId ModuleChecker::type_of_constant(DeclId id, Span use) {
@@ -251,7 +244,7 @@ namespace Z::Mana::Check {
                 dynamic_cast<const Let*>(declaration_in(statement));
             const auto* function =
                 let != nullptr ? as<Function>(let->get_initializer()) : nullptr;
-            if (function == nullptr || !function->get_generics().empty() ||
+            if (function == nullptr ||
                 this->text(*let->get_identifier()) == "_") {
                 continue;
             }
@@ -309,12 +302,7 @@ namespace Z::Mana::Check {
         for (const auto id: group) {
             const auto* syntax = dynamic_cast<const Let*>(
                 m_context.declarations[id.value].syntax);
-            if (!as<Function>(syntax->get_initializer())
-                     ->get_generics()
-                     .empty()) {
-                continue;  // Reported when names were resolved.
-            }
-            auto checker = std::make_unique<BodyChecker>(*this, inference);
+            auto checker = std::make_unique<BodyChecker>(*this, inference, id);
             m_functions.emplace(
                 id,
                 FunctionState{checker->begin_function(*syntax), &inference});
@@ -327,25 +315,44 @@ namespace Z::Mana::Check {
         std::vector<BodyChecker*> bodies;
         for (const auto& member: members)
             bodies.push_back(member.checker.get());
-        if (bodies.empty()) return;
         BodyChecker::settle(inference, bodies);
         for (auto& member: members) {
             auto       body           = member.checker->take();
             const auto type           = body[member.function].type;
             m_functions.at(member.id) = {type, nullptr};
+            this->check_scope(type, *member.syntax);
             m_result.functions.emplace(
                 member.id,
                 TypedFunction{type, std::move(body), member.function});
         }
     }
 
+    void ModuleChecker::check_scope(TypeId type, const Let& function) {
+        const auto parameters =
+            this->type_parameters(*as<Function>(function.get_initializer()));
+        std::vector<TypeId> leaves;
+        collect_leaves(m_context.types, type, leaves);
+        for (const auto leaf: leaves) {
+            if (!std::holds_alternative<ParameterType>(
+                    m_context.types.get(leaf)) ||
+                std::ranges::contains(parameters, leaf)) {
+                continue;
+            }
+            const auto name = function.get_identifier();
+            m_context.report(
+                DiagnosticCode::UnknownType, "WF-Var", this->span(*name),
+                "the type of `" + std::string(this->text(*name)) +
+                    "` would contain `" + m_context.describe(leaf) +
+                    "`, a type parameter of another function: write its types "
+                    "out");
+            return;
+        }
+    }
+
     std::optional<TypeId> ModuleChecker::type_of_function(
         DeclId function, const Inference& inference) {
         const auto found = m_functions.find(function);
-        if (found == m_functions.end()) {
-            // A generic function, which was reported when names were resolved.
-            return std::nullopt;
-        }
+        if (found == m_functions.end()) return std::nullopt;
         const auto& state = found->second;
         // Functions are checked before the code that uses them, or together
         // with it.

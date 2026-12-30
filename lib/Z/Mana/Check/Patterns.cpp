@@ -46,6 +46,9 @@ namespace Z::Mana::Check {
                 return this->binding(first, type, pointers);
             }
         }
+        if (std::holds_alternative<PreludeCase>(m_module.entity(first))) {
+            return this->case_pattern(*name, type, pointers, span);
+        }
         // A case without its type, which was reported (K15).
         this->arguments_of_mistake(*name);
         return this->add_pattern(ErrorPattern{}, type, span);
@@ -117,7 +120,9 @@ namespace Z::Mana::Check {
     PatternId BodyChecker::case_pattern(
         const ZAST::NamePatternNode<ZOffsetType>& node, TypeId type,
         std::vector<Mutability>& pointers, Span span) {
-        const auto fail = [&] {
+        std::optional<TypeId> found;
+        const auto            fail = [&] {
+            if (found) m_inference.give_up(*found);
             this->arguments_of_mistake(node);
             return this->add_pattern(ErrorPattern{}, type, span);
         };
@@ -127,20 +132,20 @@ namespace Z::Mana::Check {
             m_module.unsupported(node, "a path through a module");
             return fail();
         }
-        const auto  entity  = m_module.entity(path.front());
-        const auto* id      = std::get_if<DeclId>(&entity);
-        const auto* prelude = std::get_if<TypeId>(&entity);
-        if (id == nullptr && prelude == nullptr) return fail();
-        const auto owner =
-            prelude != nullptr ? *prelude : m_module.type_of(*id, *this);
-        if (owner == m_module.error()) return fail();
+        const auto entity = m_module.entity(path.front());
+        if (const auto* item = std::get_if<PreludeCase>(&entity)) {
+            found = this->prelude_type(*item, span);
+        } else if (const auto name = m_module.type_named(path.front(), *this)) {
+            found = this->fresh_type(*name, span);
+        }
+        if (!found) return fail();
+        const auto owner = *found;
 
         const Definition* definition = nullptr;
         if (const auto* named = this->named(owner)) {
             const auto declaration = named->declaration;
             definition             = m_module.definition(declaration, *this);
-            if (definition == nullptr &&
-                m_context.declarations[declaration.value].syntax != nullptr) {
+            if (definition == nullptr && declaration != m_context.str) {
                 return fail();
             }
         }
@@ -246,7 +251,8 @@ namespace Z::Mana::Check {
                 }
                 for (std::size_t i = 0; i < arguments.size(); ++i) {
                     payload.push_back(this->pattern(
-                        arguments[i], item->payload[i].type, pointers));
+                        arguments[i],
+                        this->part_of(owner, item->payload[i].type), pointers));
                 }
                 break;
             }
@@ -276,7 +282,8 @@ namespace Z::Mana::Check {
                 fields, std::optional(m_context.names.intern(text)),
                 &Field::name);
             const bool is_known = field != fields.end();
-            const auto type     = is_known ? field->type : m_module.error();
+            const auto type =
+                is_known ? this->part_of(owner, field->type) : m_module.error();
             const auto pattern =
                 written.pattern ? this->pattern(written.pattern, type, pointers)
                                 : this->binding(written.name, type, pointers);

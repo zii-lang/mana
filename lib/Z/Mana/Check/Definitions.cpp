@@ -1,5 +1,6 @@
 // The contents of struct, enum and vari declarations.
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
 #include <string>
@@ -241,6 +242,7 @@ namespace Z::Mana::Check {
             }
             return nullptr;
         }
+        this->check_default_arguments(declaration.own_parameters(), body);
         auto definition = this->define(*syntax, body);
         m_defining.erase(id);
         if (const auto* structure =
@@ -272,6 +274,7 @@ namespace Z::Mana::Check {
             }
         }
         for (const auto id: nominal) this->check_size(id);
+        this->check_written_types();
     }
 
     void ModuleChecker::check_size(DeclId id) {
@@ -295,21 +298,18 @@ namespace Z::Mana::Check {
     void ModuleChecker::check_size(DeclId                 container,
                                    std::span<const Field> fields) {
         for (const auto& field: fields) {
-            auto type = field.type;
-            while (const auto* array =
-                       std::get_if<ArrayType>(&m_context.types.get(type))) {
-                type = array->element;
-            }
-            const auto* named =
-                std::get_if<NamedType>(&m_context.types.get(type));
-            if (named == nullptr) continue;
-            const auto inner = named->declaration;
-            this->check_size(inner);
-            if (m_has_size.at(inner)) continue;
-
-            // The size of `inner` is still being worked out, so it contains
-            // `container`. A mistake in one of its fields also gets here.
-            if (!m_context.definitions.contains(inner)) continue;
+            std::vector<DeclId> stored;
+            this->collect_stored(field.type, stored);
+            const bool is_infinite =
+                std::ranges::any_of(stored, [this](DeclId inner) {
+                    this->check_size(inner);
+                    // When the size of `inner` is still being worked out, it
+                    // contains `container`. A mistake in one of its fields
+                    // also gets here.
+                    return !m_has_size.at(inner) &&
+                           m_context.definitions.contains(inner);
+                });
+            if (!is_infinite) continue;
             m_context.report(
                 DiagnosticCode::InfiniteType, "WF-Size", field.span,
                 "`" +
@@ -317,6 +317,26 @@ namespace Z::Mana::Check {
                         m_context.declarations[container.value].name)) +
                     "` contains itself by value, so it has no finite size: "
                     "use a pointer");
+        }
+    }
+
+    void ModuleChecker::collect_stored(TypeId type, std::vector<DeclId>& out) {
+        if (const auto* array =
+                std::get_if<ArrayType>(&m_context.types.get(type))) {
+            this->collect_stored(array->element, out);
+            return;
+        }
+        const auto* named = std::get_if<NamedType>(&m_context.types.get(type));
+        if (named == nullptr) return;
+        out.push_back(named->declaration);
+        // `box<list>` contains a `list` if a `box<T>` contains a T.
+        const auto& parameters =
+            m_context.declarations[named->declaration.value].type_parameters;
+        for (std::size_t i = 0; i < named->arguments.size(); ++i) {
+            if (this->has_demand(named->declaration, parameters[i],
+                                 Demand::Size)) {
+                this->collect_stored(named->arguments[i], out);
+            }
         }
     }
 

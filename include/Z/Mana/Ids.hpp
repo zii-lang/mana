@@ -59,3 +59,10 @@ struct std::hash<Z::Mana::NameId> {
         return std::hash<std::uint32_t>{}(id.value);
     }
 };
+
+template<>
+struct std::hash<Z::Mana::TypeId> {
+    std::size_t operator()(Z::Mana::TypeId id) const noexcept {
+        return std::hash<std::uint32_t>{}(id.value);
+    }
+};

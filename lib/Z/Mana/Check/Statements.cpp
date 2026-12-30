@@ -285,6 +285,22 @@ namespace Z::Mana::Check {
             return std::nullopt;
         }
 
+        const auto* function = as<Function>(node.get_initializer());
+        if (!is_discard && function != nullptr &&
+            !m_module.type_parameters(*function).empty()) {
+            const auto value = this->function(
+                *function, this->signature(*function, std::nullopt));
+            const auto parameters = m_module.type_parameters(*function);
+            const auto local      = std::get<LocalId>(m_module.entity(name));
+            m_body.locals.emplace(
+                local, TypedLocal{m_body[value].type,
+                                  true,
+                                  {parameters.begin(), parameters.end()}});
+            m_new_locals.push_back(local);
+            return this->unit_statement(LetStatement{local, value}, span,
+                                        expected);
+        }
+
         std::optional<TypeId> type;
         if (node.get_annotation()) {
             type = m_module.type_of(node.get_annotation(), *this);

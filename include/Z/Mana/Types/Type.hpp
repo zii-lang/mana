@@ -60,9 +60,17 @@ namespace Z::Mana::Types {
     /// A struct, enum, vari or opaque type. An alias is expanded before it
     /// gets here (K6).
     struct NamedType {
-        DeclId              declaration;
+        DeclId declaration;
+        /// One for each of Collect::Declaration::type_parameters.
         std::vector<TypeId> arguments;
         bool                operator==(const NamedType&) const = default;
+    };
+
+    /// A type parameter, such as `T` in `func<T>(a: T)`. It is equal only to
+    /// itself. An index into Context::type_parameters.
+    struct ParameterType {
+        std::uint32_t parameter;
+        bool          operator==(const ParameterType&) const = default;
     };
 
     /// A type that is not known yet. Exists only while a body is checked, and
@@ -77,7 +85,8 @@ namespace Z::Mana::Types {
         bool operator==(const ErrorType&) const = default;
     };
 
-    using Type = std::variant<IntType, FloatType, BoolType, CharType, UnitType,
-                              NeverType, PointerType, ArrayType, FunctionType,
-                              NamedType, InferenceType, ErrorType>;
+    using Type =
+        std::variant<IntType, FloatType, BoolType, CharType, UnitType,
+                     NeverType, PointerType, ArrayType, FunctionType, NamedType,
+                     ParameterType, InferenceType, ErrorType>;
 }  // namespace Z::Mana::Types

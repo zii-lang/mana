@@ -1,9 +1,11 @@
 #pragma once
 
+#include <Z/Mana/Context.hpp>
 #include <Z/Mana/Diagnostic.hpp>
 #include <Z/Mana/Ids.hpp>
 #include <Z/Zaban/AST/Atomic.hpp>
 #include <Z/Zaban/AST/Expression.hpp>
+#include <Z/Zaban/Langs/ZLang/AST/Expressions/FunctionExpression.hpp>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,8 +20,13 @@ namespace Z::Mana::Collect {
         bool operator==(const Unresolved&) const = default;
     };
 
-    /// What a name refers to. A TypeId is a type of the prelude.
-    using Entity = std::variant<Unresolved, DeclId, LocalId, TypeId>;
+    using FunctionNode = Zaban::AST::ZLang::Expressions::FunctionExpressionNode<
+        Zaban::Langs::ZLang::ZOffsetType>;
+
+    /// What a name refers to. A TypeId is a type of the prelude or a type
+    /// parameter.
+    using Entity =
+        std::variant<Unresolved, DeclId, LocalId, TypeId, PreludeCase>;
 
     struct Local {
         NameId name;
@@ -45,5 +52,9 @@ namespace Z::Mana::Collect {
         /// The module-level functions that each module-level function names.
         /// Functions that name each other are checked together (K7).
         std::unordered_map<DeclId, std::vector<DeclId>> uses;
+        /// The type parameters of each generic function. The ones of a type
+        /// are in its Declaration.
+        std::unordered_map<const FunctionNode*, std::vector<TypeId>>
+            type_parameters;
     };
 }  // namespace Z::Mana::Collect

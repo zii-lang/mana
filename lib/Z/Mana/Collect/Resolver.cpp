@@ -1,7 +1,9 @@
 #include <Z/Mana/Collect/Resolver.hpp>
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,6 +48,9 @@ namespace Z::Mana::Collect {
             std::vector<Scope> m_scopes;
             /// The module-level function whose body is being visited.
             std::optional<DeclId> m_function;
+            /// The type parameters of the functions and types around the code
+            /// being visited, from the outside to the inside.
+            std::vector<TypeId> m_type_parameters;
 
             /// The first module-level `let const` of each name, while the
             /// module's declarations are collected.
@@ -133,6 +138,10 @@ namespace Z::Mana::Collect {
                 }
                 if (const auto found = m_context.prelude.find(id);
                     found != m_context.prelude.end()) {
+                    return this->expect(name, found->second, expected);
+                }
+                if (const auto found = m_context.prelude_cases.find(id);
+                    found != m_context.prelude_cases.end()) {
                     return this->expect(name, found->second, expected);
                 }
 
@@ -255,7 +264,8 @@ namespace Z::Mana::Collect {
 
                 const auto id     = this->intern(name);
                 const auto quoted = "`" + std::string(this->text(name)) + "`";
-                if (is_module && m_context.prelude.contains(id)) {
+                if (is_module && (m_context.prelude.contains(id) ||
+                                  m_context.prelude_cases.contains(id))) {
                     this->report(DiagnosticCode::ReservedName, "U10",
                                  this->span(*name),
                                  quoted + " is a name of the prelude");
@@ -322,8 +332,79 @@ namespace Z::Mana::Collect {
                     const auto* type = dynamic_cast<const TypeDecl*>(
                         declaration_in(statement));
                     if (type != nullptr && type->get_annotation()) {
-                        this->annotation(type->get_annotation());
+                        this->type_body(*type);
                     }
+                }
+            }
+
+            void type_body(const TypeDecl& node) {
+                const auto  body = node.get_annotation();
+                const auto* structure =
+                    as<ZAnno::StructAnnotationNode<ZOffsetType>>(body);
+                const auto* variant =
+                    as<ZAnno::VariantAnnotationNode<ZOffsetType>>(body);
+                if (structure == nullptr && variant == nullptr) {
+                    this->annotation(body);
+                    return;
+                }
+                const auto id =
+                    std::get<DeclId>(m_result.names.at(node.get_id().get()));
+                this->in_scope(Barrier::None, [&] {
+                    const auto outer = m_type_parameters.size();
+                    this->type_parameters(structure != nullptr
+                                              ? structure->get_generics()
+                                              : variant->get_generics());
+                    auto& declaration = m_context.declarations[id.value];
+                    declaration.type_parameters  = m_type_parameters;
+                    declaration.outer_parameters = outer;
+                    this->annotation(body);
+                    m_type_parameters.resize(outer, TypeId{});
+                });
+            }
+
+            /// Makes the type parameters visible in the current scope.
+            void type_parameters(const ZGenerics& nodes) {
+                // A default stands for a type outside of the declaration
+                // (WF-Named), so it does not see the parameters.
+                bool needs_default = false;
+                for (const auto& node: nodes) {
+                    if (node->get_default()) {
+                        this->annotation(node->get_default());
+                        needs_default = true;
+                    } else if (needs_default) {
+                        this->report(DiagnosticCode::InvalidDeclaration,
+                                     "WF-Named", this->span(*node),
+                                     "a parameter after one with a default "
+                                     "needs a default too");
+                    }
+                }
+
+                std::unordered_map<NameId, Span> seen;
+                for (const auto& node: nodes) {
+                    const auto name = node->get_name();
+                    const auto id   = this->intern(name);
+                    const auto [first, inserted] =
+                        seen.emplace(id, this->span(*name));
+                    if (!inserted) {
+                        this->report(DiagnosticCode::DuplicateDeclaration,
+                                     "WF-Var", this->span(*name),
+                                     "the type parameter `" +
+                                         std::string(this->text(name)) +
+                                         "` is declared twice",
+                                     {{first->second, "first declared here"}});
+                    }
+                    const bool is_bounded = !node->get_bounds().empty();
+                    if (is_bounded) {
+                        this->unsupported(*node->get_bounds().front(),
+                                          "a bound");
+                    }
+                    const auto type = m_context.add_type_parameter(
+                        {id, node.get(), is_bounded});
+                    m_type_parameters.push_back(type);
+                    const auto entity =
+                        is_bounded ? Entity{Unresolved{}} : Entity{type};
+                    m_result.names[name.get()] = entity;
+                    m_scopes.back().names.insert_or_assign(id, entity);
                 }
             }
 
@@ -422,14 +503,19 @@ namespace Z::Mana::Collect {
                 }
                 if (const auto* path = as<Path>(node)) {
                     // A positional case is a function until it is called.
-                    return this->names_a_case(*path) &&
-                           this->payload_size(*path) == 0;
+                    return this->payload_size(*path) == 0U;
                 }
                 if (const auto* call = as<Call>(node)) {
                     // `Shape::Circle(1)` is a vari literal, not a call.
-                    const auto* path = as<Path>(call->get_callee());
-                    return path != nullptr && this->names_a_case(*path) &&
-                           this->payload_size(*path) == call->get_argc() &&
+                    const auto  callee  = call->get_callee();
+                    const auto* path    = as<Path>(callee);
+                    const auto* primary = as<Primary>(callee);
+                    const auto  size =
+                        path != nullptr ? this->payload_size(*path)
+                        : primary != nullptr
+                            ? this->payload_size(primary->get_value())
+                            : std::nullopt;
+                    return size == call->get_argc() &&
                            std::all_of(call->arg_begin(), call->arg_end(),
                                        [this](const ZExpression& argument) {
                                            return this->is_constant(argument);
@@ -450,8 +536,9 @@ namespace Z::Mana::Collect {
                 const auto* literal = as<Literal>(atomic);
                 if (literal == nullptr) {
                     const auto found = m_constants.find(this->intern(atomic));
-                    return found != m_constants.end() &&
-                           this->is_constant(*found->second);
+                    return found != m_constants.end()
+                               ? this->is_constant(*found->second)
+                               : this->payload_size(atomic) == 0U;
                 }
                 switch (literal->get_kind()) {
                     case AST::Atomics::LiteralKind::Boolean:
@@ -470,13 +557,21 @@ namespace Z::Mana::Collect {
                 }
             }
 
-            /// The declaration of the struct, enum or vari that `node` names.
-            /// nullptr if it is not one of this file.
-            const TypeDecl* nominal_type(const ZExpression& node) {
+            /// The struct, enum or vari that `node` names. Empty if there is
+            /// none.
+            struct Nominal {
+                const TypeDecl*          syntax  = nullptr;
+                const Types::Definition* prelude = nullptr;
+            };
+
+            Nominal nominal_type(const ZExpression& node) {
+                if (const auto* turbofish = as<Turbofish>(node)) {
+                    return this->nominal_type(turbofish->get_base());
+                }
                 const auto* primary = as<Primary>(node);
                 if (primary == nullptr ||
                     as<Literal>(primary->get_value()) != nullptr) {
-                    return nullptr;
+                    return {};
                 }
                 auto name = primary->get_value();
                 // As many steps as there can be aliases (K6), also in a cycle.
@@ -484,15 +579,29 @@ namespace Z::Mana::Collect {
                      i <= m_context.declarations.size() + m_module_types.size();
                      ++i) {
                     const auto* type = this->type_named(name);
-                    if (type == nullptr) return nullptr;
+                    if (type == nullptr) {
+                        return {nullptr, this->prelude_definition(name)};
+                    }
                     const auto* alias =
                         as<ZAnno::NamedAnnotationNode<ZOffsetType>>(
                             type->get_annotation());
-                    if (alias == nullptr) return type;
-                    if (alias->get_segments().size() != 1) return nullptr;
+                    if (alias == nullptr) return {type, nullptr};
+                    if (alias->get_segments().size() != 1) return {};
                     name = alias->get_segments().front().name;
                 }
-                return nullptr;
+                return {};
+            }
+
+            const Types::Definition* prelude_definition(const ZAtomic& name) {
+                const auto type = m_context.prelude.find(this->intern(name));
+                if (type == m_context.prelude.end()) return nullptr;
+                const auto* named = std::get_if<Types::NamedType>(
+                    &m_context.types.get(type->second));
+                if (named == nullptr) return nullptr;
+                const auto found =
+                    m_context.definitions.find(named->declaration);
+                return found != m_context.definitions.end() ? &found->second
+                                                            : nullptr;
             }
 
             const TypeDecl* type_named(const ZAtomic& name) {
@@ -511,25 +620,39 @@ namespace Z::Mana::Collect {
                            : nullptr;
             }
 
-            /// Whether the path is like `Color::Red`, through an enum or a vari
-            /// of this file. The name can still be missing from it.
-            bool names_a_case(const Path& path) {
-                const auto* type = this->nominal_type(path.get_base());
-                if (type == nullptr) return false;
-                const auto body = type->get_annotation();
-                return as<ZAnno::EnumAnnotationNode<ZOffsetType>>(body) !=
-                           nullptr ||
-                       as<ZAnno::VariantAnnotationNode<ZOffsetType>>(body) !=
-                           nullptr;
+            /// How many arguments the case of a prelude type takes. Nothing
+            /// if this is another name.
+            std::optional<std::size_t> payload_size(const ZAtomic& name) {
+                const auto found =
+                    m_context.prelude_cases.find(this->intern(name));
+                if (found == m_context.prelude_cases.end()) return std::nullopt;
+                const auto& named = std::get<Types::NamedType>(
+                    m_context.types.get(found->second.type));
+                return std::get<Types::VariantDefinition>(
+                           m_context.definitions.at(named.declaration))
+                    .cases[found->second.item]
+                    .payload.size();
             }
 
-            /// How many arguments the case takes.
-            std::size_t payload_size(const Path& path) {
-                const auto* type = this->nominal_type(path.get_base());
+            /// How many arguments a case like `Color::Red` takes. Nothing if
+            /// the path does not go through an enum or a vari. The name can
+            /// still be missing from it.
+            std::optional<std::size_t> payload_size(const Path& path) {
+                const auto type = this->nominal_type(path.get_base());
+                if (type.prelude != nullptr) {
+                    const auto  id = this->intern(path.get_member());
+                    const auto& cases =
+                        std::get<Types::VariantDefinition>(*type.prelude).cases;
+                    const auto found =
+                        std::ranges::find(cases, id, &Types::VariantCase::name);
+                    return found != cases.end() ? found->payload.size() : 0;
+                }
+                if (type.syntax == nullptr) return std::nullopt;
+                const auto body = type.syntax->get_annotation();
+                if (as<ZAnno::EnumAnnotationNode<ZOffsetType>>(body)) return 0;
                 const auto* variant =
-                    as<ZAnno::VariantAnnotationNode<ZOffsetType>>(
-                        type->get_annotation());
-                if (variant == nullptr) return 0;
+                    as<ZAnno::VariantAnnotationNode<ZOffsetType>>(body);
+                if (variant == nullptr) return std::nullopt;
                 for (const auto& item: variant->get_cases()) {
                     if (this->text(item->get_name()) ==
                             this->text(path.get_member()) &&
@@ -544,7 +667,7 @@ namespace Z::Mana::Collect {
             /// Whether the fields that a struct literal leaves out have
             /// constants as their defaults.
             bool has_constant_defaults(const StructLiteral& literal) {
-                const auto* type = this->nominal_type(literal.get_type());
+                const auto type = this->nominal_type(literal.get_type()).syntax;
                 const auto* structure =
                     type != nullptr
                         ? as<ZAnno::StructAnnotationNode<ZOffsetType>>(
@@ -631,12 +754,27 @@ namespace Z::Mana::Collect {
                     is_declared &&
                     as<Function>(let.get_initializer()) == nullptr;
 
+                // Only this is a generic function (K3).
+                const auto* function   = as<Function>(let.get_initializer());
+                const bool  is_generic = function != nullptr &&
+                                         !function->get_generics().empty() &&
+                                         this->text(name) != "_";
+                if (is_generic && let.get_annotation()) {
+                    this->report(DiagnosticCode::MisplacedGeneric, "T-LetGen",
+                                 this->span(*let.get_annotation()),
+                                 "the variable of a generic function has no "
+                                 "type annotation: write the types on the "
+                                 "function");
+                }
+
                 this->in_scope(is_constant ? Barrier::Constant : Barrier::None,
                                [&] {
                                    if (let.get_annotation()) {
                                        this->annotation(let.get_annotation());
                                    }
-                                   if (let.get_initializer()) {
+                                   if (is_generic) {
+                                       this->function(*function);
+                                   } else if (let.get_initializer()) {
                                        this->expression(let.get_initializer());
                                    }
                                });
@@ -708,6 +846,13 @@ namespace Z::Mana::Collect {
                         this->expression(field->get_value());
                     }
                 } else if (const auto* function = as<Function>(node)) {
+                    if (!function->get_generics().empty()) {
+                        this->report(
+                            DiagnosticCode::MisplacedGeneric, "T-LetGen",
+                            this->span(*function->get_generics().front()),
+                            "a function has type parameters only when a `let` "
+                            "gives it a name");
+                    }
                     this->function(*function);
                 } else if (const auto* conditional = as<
                                ZExpr::ConditionalExpressionNode<ZOffsetType>>(
@@ -740,12 +885,16 @@ namespace Z::Mana::Collect {
             }
 
             void function(const Function& node) {
-                if (!node.get_generics().empty()) {
-                    this->unsupported(*node.get_generics().front(),
-                                      "a generic function");
-                    return;
-                }
                 this->in_scope(Barrier::Function, [&] {
+                    const auto outer = m_type_parameters.size();
+                    this->type_parameters(node.get_generics());
+                    if (!node.get_generics().empty()) {
+                        m_result.type_parameters.emplace(
+                            &node,
+                            std::vector(m_type_parameters.begin() +
+                                            static_cast<std::ptrdiff_t>(outer),
+                                        m_type_parameters.end()));
+                    }
                     const std::span params(node.arg_begin(), node.arg_end());
 
                     // The types come first: a parameter does not hide a type
@@ -777,6 +926,7 @@ namespace Z::Mana::Collect {
                         }
                     }
                     this->statement(node.get_body());
+                    m_type_parameters.resize(outer, TypeId{});
                 });
             }
 
@@ -946,13 +1096,6 @@ namespace Z::Mana::Collect {
                 return left;
             }
 
-            /// The prelude cases are the only ones that can be written without
-            /// their type (K15).
-            static bool is_prelude_case(std::string_view name) {
-                return name == "Some" || name == "None" || name == "Ok" ||
-                       name == "Err";
-            }
-
             /// Adds what the pattern binds to `bound` and to the scope.
             void pattern(const ZPattern& node, Bindings& bound) {
                 using Name          = ZAST::NamePatternNode<ZOffsetType>;
@@ -963,10 +1106,12 @@ namespace Z::Mana::Collect {
                 const auto& first = pattern->get_path().front();
                 if (pattern->get_path().size() > 1) {
                     this->refer(first, Expected::Type);
-                } else if (is_prelude_case(this->text(first))) {
-                    // Without the prelude (phase 3) these names are unknown.
-                    // Binding them as variables would match everything.
-                    this->refer(first, Expected::Value);
+                } else if (const auto item = m_context.prelude_cases.find(
+                               this->intern(first));
+                           item != m_context.prelude_cases.end()) {
+                    // The only ones that can be written without their type
+                    // (K15).
+                    m_result.names[first.get()] = item->second;
                 } else if (pattern->get_arguments_kind() != Arguments::None) {
                     m_result.names[first.get()] = Unresolved{};
                     this->report(DiagnosticCode::UnqualifiedCase, "K15",
@@ -1022,7 +1167,6 @@ namespace Z::Mana::Collect {
                 } else if (const auto* structure =
                                as<ZA::StructAnnotationNode<ZOffsetType>>(
                                    node)) {
-                    if (this->is_generic(structure->get_generics())) return;
                     this->fields(structure->get_fields());
                     for (const auto& field: structure->get_fields()) {
                         const auto value = field->get_initializer();
@@ -1039,7 +1183,6 @@ namespace Z::Mana::Collect {
                 } else if (const auto* variant =
                                as<ZA::VariantAnnotationNode<ZOffsetType>>(
                                    node)) {
-                    if (this->is_generic(variant->get_generics())) return;
                     if (variant->get_tag_type()) {
                         this->annotation(variant->get_tag_type());
                     }
@@ -1053,12 +1196,6 @@ namespace Z::Mana::Collect {
                     assert(node->get_annotation_kind() ==
                            AST::AnnotationKind::Vararg);
                 }
-            }
-
-            bool is_generic(const ZGenerics& generics) {
-                if (generics.empty()) return false;
-                this->unsupported(*generics.front(), "a generic type");
-                return true;
             }
 
             /// Struct fields, enum members or the payload of a vari case.

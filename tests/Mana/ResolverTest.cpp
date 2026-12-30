@@ -359,8 +359,12 @@ namespace Z::Mana::Tests {
 
     TEST(Resolver, CasesAreWrittenWithTheirType) {
         EXPECT_EQ(errors("if 1 is Red(n) => n; endif;"), Errors{"K15 1:Red"});
-        // Not a binding, although the prelude does not exist yet.
-        EXPECT_EQ(errors("if 1 is None => 1; endif;"), Errors{"T-Var 1:None"});
+        // The cases of the prelude are never bindings.
+        EXPECT_EQ(errors("if 1 is None => None; endif;"), Errors{});
+        EXPECT_EQ(errors("let f = func(a: option<i32>) {"
+                         "if a when is Some(n) => n; when is None => 0; endif;"
+                         "};"),
+                  Errors{});
     }
 
     // Later phases
@@ -368,8 +372,8 @@ namespace Z::Mana::Tests {
     TEST(Resolver, UnsupportedCodeIsReportedOnce) {
         for (const auto* text:
              {"use std::io;\nio;", "trait T<A> { };",
-              "let f = func<T>(a: T) : T { return a; };\nf(1);",
-              "type t = struct<T> { a: T };", "type t = vari<T> { A(T) };"}) {
+              "let f = func<T : Add>(a: T) : T { a + a; };\nf(1);",
+              "type t = struct<T : Copy> { a: T };\nt { a: 1 };"}) {
             const Program program(text);
             const auto    diagnostics = program.diagnostics();
             ASSERT_EQ(diagnostics.size(), 1) << text;

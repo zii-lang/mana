@@ -9,6 +9,8 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "../Syntax.hpp"
@@ -22,6 +24,22 @@ namespace Z::Mana::Check {
 
     /// What the bodies of one module share.
     class ModuleChecker {
+       public:
+        /// What the name of a type stands for.
+        struct TypeName {
+            /// In terms of the parameters, such as `option<T>`.
+            TypeId type;
+            /// What has to be filled in. Empty for a type that is not generic.
+            std::span<const TypeId> parameters;
+        };
+
+        /// How messages refer to a list of type arguments.
+        struct ArgumentList {
+            std::string_view name;
+            std::string_view rule;
+            Span             where;
+        };
+
        private:
         const ParsedFile&          m_file;
         const Collect::Resolution& m_names;
@@ -43,6 +61,28 @@ namespace Z::Mana::Check {
         /// The types whose definition is being worked out, and whether that
         /// was reported as a cycle.
         std::unordered_map<DeclId, bool> m_defining;
+        /// The default of each type parameter. Empty while it is being worked
+        /// out.
+        std::unordered_map<TypeId, std::optional<TypeId>> m_default_arguments;
+        /// Types with arguments that are written in the source. They are
+        /// checked when the definitions around them are complete.
+        std::vector<std::pair<TypeId, Span>> m_written_types;
+        /// The ones among them that store an opaque type.
+        std::unordered_set<TypeId> m_reported_types;
+        /// The last expression with an inferred type that stores one.
+        std::optional<Span> m_opaque_part;
+
+        /// What a generic type can need from an argument.
+        enum class Demand {
+            /// It cannot be opaque (WF-Opaque).
+            NotOpaque,
+            /// It is stored by value, so the size of the type depends on it
+            /// (WF-Size).
+            Size,
+        };
+        /// Whether a type has the demand on its parameter, for each Demand.
+        std::unordered_map<TypeId, bool> m_demands[2];
+
         /// False while the size of the type is being worked out (WF-Size).
         std::unordered_map<DeclId, bool> m_has_size;
 
@@ -64,6 +104,29 @@ namespace Z::Mana::Check {
         void check_size(DeclId id);
         void check_size(DeclId container, std::span<const Field> fields);
 
+        /// Adds the declarations of the types that a value of this type
+        /// contains.
+        void collect_stored(TypeId type, std::vector<DeclId>& out);
+
+        /// Whether the declared type has the demand on its own parameter.
+        bool has_demand(DeclId type, TypeId parameter, Demand demand);
+
+        /// One round of has_demand(). `visited` are the parameters that it has
+        /// looked at.
+        bool find_demand(DeclId type, TypeId parameter, Demand demand,
+                         std::unordered_set<TypeId>& visited);
+        /// The same for a field of this type.
+        bool depends_on(TypeId type, TypeId parameter, Demand demand,
+                        std::unordered_set<TypeId>& visited);
+
+        /// Whether one of its arguments is opaque, and stored by value.
+        bool stores_opaque(TypeId type);
+        void report_stored_opaque(TypeId type, Span where);
+
+        /// The default of a type parameter, if it has one.
+        std::optional<TypeId> default_argument(TypeId       parameter,
+                                               BodyChecker& body);
+
         void check_default(DeclId type, std::uint32_t field,
                            const ZExpression& node, bool is_constant);
         void check_defaults();
@@ -72,6 +135,9 @@ namespace Z::Mana::Check {
         /// A group comes after the ones that it uses.
         std::vector<std::vector<DeclId>> function_groups() const;
         void check_functions(std::span<const DeclId> group);
+        /// Reports a function whose type names a type parameter of another
+        /// one of its group.
+        void check_scope(TypeId type, const Let& function);
 
         TypeId alias_or_nominal(DeclId id, const TypeDecl& syntax,
                                 BodyChecker& body);
@@ -110,13 +176,50 @@ namespace Z::Mana::Check {
         /// (WF-Opaque).
         TypeId type_of(const ZAnnotation& node, BodyChecker& body);
 
-        /// The type that a `type` declaration gives its name to.
+        /// The type that a `type` declaration gives its name to, in terms of
+        /// its own type parameters.
         TypeId type_of(DeclId type, BodyChecker& body);
 
         /// Whether the type was declared as `type N;`.
         bool is_opaque(TypeId type) const;
 
         void report_opaque(TypeId type, Span where);
+
+        /// Nothing if the name is not that of a type, or after a mistake.
+        std::optional<TypeName> type_named(const ZAtomic& name,
+                                           BodyChecker&   body);
+
+        const Collect::TypeParameter& type_parameter(TypeId type) const;
+
+        /// The type parameters of a function. Empty if it is not generic.
+        std::span<const TypeId> type_parameters(const Function& node) const;
+
+        /// Checks the defaults also when nothing uses them.
+        void check_default_arguments(std::span<const TypeId> parameters,
+                                     BodyChecker&            body);
+
+        /// The written arguments, followed by the defaults of the other
+        /// parameters (WF-Named, T-Turbofish). Nothing if their number is
+        /// wrong.
+        std::optional<std::vector<TypeId>> type_arguments(
+            std::span<const TypeId>      parameters,
+            std::span<const ZAnnotation> written, const ArgumentList& list,
+            BodyChecker& body);
+
+        /// The type with the arguments that are written at `where`.
+        TypeId apply(const TypeName& name, std::span<const TypeId> arguments,
+                     Span where);
+
+        /// The type of a field or a payload of `owner`, whose definition says
+        /// `part`.
+        TypeId part_of(const NamedType& owner, TypeId part);
+
+        /// Reports the written types that store an opaque type (WF-Opaque).
+        void check_written_types();
+
+        /// The same for a type that inference found. It is not reported a
+        /// second time.
+        void check_inferred_type(TypeId type, Span where);
 
         /// Checks the `type` declarations of a block, before its statements.
         void declare_types(std::span<const ZStatement> statements,
@@ -133,9 +236,9 @@ namespace Z::Mana::Check {
         /// place that needs it.
         TypeId type_of_constant(DeclId constant, Span use);
 
-        /// The type of a module-level function. Its unknown parts belong to
-        /// `inference`, the one of the code that names it. Nothing after a
-        /// mistake, which has a diagnostic.
+        /// The type of a module-level function, in terms of its type
+        /// parameters. Its unknown parts belong to `inference`, the one of the
+        /// code that names it. Nothing if functions are not checked yet.
         std::optional<TypeId> type_of_function(DeclId           function,
                                                const Inference& inference);
 

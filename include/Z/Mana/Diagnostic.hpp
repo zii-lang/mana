@@ -44,6 +44,8 @@ namespace Z::Mana {
         /// An alias or a constant that is defined through itself.
         CyclicDefinition,
         WrongTypeArguments,
+        /// A generic function that is not the value of a `let`.
+        MisplacedGeneric,
         /// An operator used on a type that does not have it.
         InvalidOperand,
         LiteralOutOfRange,
@@ -56,7 +58,8 @@ namespace Z::Mana {
         /// A call with arguments that the function does not take.
         WrongArguments,
         MisplacedJump,
-        /// A mistake in the declaration of an enum or a vari.
+        /// A mistake in the tags of an enum or a vari, or in a list of type
+        /// parameters.
         InvalidDeclaration,
         /// A type that contains itself by value.
         InfiniteType,

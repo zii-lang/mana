@@ -38,6 +38,10 @@ namespace Z::Mana::Tests {
             return m_session.package(m_id).main;
         }
 
+        std::string describe(TypeId type) const {
+            return m_session.describe(type);
+        }
+
         /// The type of the last variable, constant or function with this
         /// name.
         std::string type(std::string_view name) const {
